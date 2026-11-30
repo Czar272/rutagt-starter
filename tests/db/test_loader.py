@@ -239,20 +239,68 @@ def test_loads_the_official_sequence_of_route_801(
 
     rows = query(
         database,
-        "SELECT ps.stop_sequence, s.stop_code, ps.sequence_quality::text "
+        "SELECT ps.pattern_id, s.stop_code, ps.sequence_quality::text "
         "FROM transit.pattern_stop ps JOIN transit.stop s USING (stop_id) "
-        "WHERE ps.pattern_id = 'tubus:pattern:801' ORDER BY ps.stop_sequence",
+        "WHERE ps.pattern_id LIKE 'tubus:pattern:801.%' "
+        "ORDER BY ps.pattern_id, ps.stop_sequence",
     )
-    assert len(rows) == 47
-    assert [code for _, code, _ in rows] == [f"{n:03d}" for n in range(63, 110)]
+    codes = [code for _, code, _ in rows]
+    # Ida 063 → 087 y regreso 087 → 109 → 063 (ADR-0037).
+    assert codes == [
+        *(f"{n:03d}" for n in range(63, 88)),
+        *(f"{n:03d}" for n in range(87, 110)),
+        "063",
+    ]
     assert {quality for _, _, quality in rows} == {"official"}
+    assert query(
+        database,
+        "SELECT p.pattern_id, p.direction_id, p.headsign, p.is_express, "
+        "p.attributes ->> 'terminal_stop_id', s.distance_m > 9000 "
+        "FROM transit.route_pattern p JOIN transit.shape s USING (shape_id) "
+        "WHERE p.route_id = 'tubus:route:801' ORDER BY 1",
+    ) == [
+        (
+            "tubus:pattern:801.0",
+            0,
+            "Terminal 4a avenida y 4a calle Z.9",
+            False,
+            "tubus:stop:parada-087",
+            True,
+        ),
+        (
+            "tubus:pattern:801.1",
+            1,
+            "Parque Los Pinos Z.7",
+            False,
+            "tubus:stop:parada-087",
+            True,
+        ),
+    ]
+
+
+def test_the_undivided_variant_is_retired_when_split(
+    database: Engine, dataset: CanonicalDataset
+) -> None:
+    outbound = next(p for p in dataset.patterns if p.pattern_id.endswith("801.0"))
+    undivided = outbound.model_copy(
+        update={"pattern_id": "tubus:pattern:801", "direction_id": None}
+    )
+    load(
+        database,
+        dataset.model_copy(update={"patterns": (*dataset.patterns, undivided)}),
+        "run-1",
+    )
+
+    summary = load(database, dataset, "run-2")
+
+    assert summary.tables["transit.route_pattern"].retired == 1
     assert (
         scalar(
             database,
-            "SELECT attributes ->> 'terminal_stop_id' FROM transit.route_pattern "
+            "SELECT status::text FROM transit.route_pattern "
             "WHERE pattern_id = 'tubus:pattern:801'",
         )
-        == "tubus:stop:parada-087"
+        == "retired"
     )
 
 
@@ -265,21 +313,21 @@ def test_a_shorter_sequence_drops_the_extra_positions(
             "pattern_stops": tuple(
                 p
                 for p in dataset.pattern_stops
-                if p.pattern_id != "tubus:pattern:801" or p.stop_sequence <= 40
+                if p.pattern_id != "tubus:pattern:801.1" or p.stop_sequence <= 20
             )
         }
     )
 
     summary = load(database, shorter, "run-2")
 
-    assert summary.tables["transit.pattern_stop"].retired == 7
+    assert summary.tables["transit.pattern_stop"].retired == 4
     assert (
         scalar(
             database,
             "SELECT max(stop_sequence) FROM transit.pattern_stop "
-            "WHERE pattern_id = 'tubus:pattern:801'",
+            "WHERE pattern_id = 'tubus:pattern:801.1'",
         )
-        == 40
+        == 20
     )
     assert not load(database, shorter, "run-3").changed
 
