@@ -20,6 +20,9 @@ Función pura: recibe los lotes ya leídos y la configuración, y devuelve un
   sus dos sentidos en la parada terminal; sin terminal queda entera, sin
   `direction_id`, con `sentido_sin_dividir`. Las variantes de una ruta con las
   mismas paradas en el mismo orden quedan con `variante_igual`.
+- **Ventanas de servicio** (ADR-0038): cada ruta toma las de su fuente de mayor
+  calidad (rutero o archivo de referencia oficial, y si no, el supuesto del
+  MVP con `ventana_supuesta`); sin ninguna queda `sin_ventana_servicio`.
 
 No fusiona paradas distintas por cercanía ni resuelve duplicados posibles
 (`numero_repetido`, `sentido_duplicado`): quedan como incidencias abiertas
@@ -55,6 +58,8 @@ from rutagt.pipeline.canonical.models import (
     RecordRef,
     Route,
     Rutero,
+    ServiceWindow,
+    ServiceWindowSource,
     Shape,
     SourceRecord,
     Stop,
@@ -64,6 +69,11 @@ from rutagt.pipeline.canonical.sequences import (
     is_circuit,
     sequence_with_rutero,
     sequence_without_rutero,
+)
+from rutagt.pipeline.canonical.service import (
+    best_windows,
+    reference_windows,
+    rutero_windows,
 )
 from rutagt.pipeline.normalizers.common import haversine_m
 from rutagt.pipeline.normalizers.models import (
@@ -765,6 +775,106 @@ def split_directions(
 
 
 # ---------------------------------------------------------------------------
+# Ventanas de servicio (ADR-0038)
+# ---------------------------------------------------------------------------
+
+
+def service_windows(
+    routes: Sequence[Route],
+    patterns: Sequence[Pattern],
+    ruteros: Sequence[Rutero],
+    window_sources: Sequence[ServiceWindowSource],
+    issues: _Issues,
+) -> list[ServiceWindow]:
+    """Ventanas de cada ruta, de su fuente de mayor calidad."""
+    route_of = {pattern.pattern_id: pattern.route_id for pattern in patterns}
+    routes_by_agency: dict[str, list[str]] = defaultdict(list)
+    for route in routes:
+        routes_by_agency[route.agency_id].append(route.official_code)
+
+    candidates: list[ServiceWindow] = []
+    try:
+        for rutero in ruteros:
+            route_id = route_of.get(
+                entity_id(rutero.agency_id, "pattern", rutero.pattern_code)
+            )
+            if route_id is not None:
+                candidates += rutero_windows(rutero, route_id)
+        for source in window_sources:
+            found, unknown = reference_windows(source, routes_by_agency)
+            candidates += found
+            for entry in unknown:
+                issues.add(
+                    source_id=source.source_id,
+                    entity_type="data_source",
+                    entity_id=source.source_id,
+                    issue_type="ventana_sin_ruta",
+                    description=(
+                        f"La ventana es de la ruta {entry.route_code} de "
+                        f"{entry.agency_id}, que no está en el dataset"
+                    ),
+                    severity=Severity.WARNING,
+                    evidence={"agency_id": entry.agency_id, "route": entry.route_code},
+                )
+        chosen = best_windows(candidates)
+    except ValueError as exc:
+        raise ConfigurationError(f"Ventanas de servicio inválidas: {exc}") from exc
+
+    by_route: dict[str, list[ServiceWindow]] = defaultdict(list)
+    for item in chosen:
+        by_route[item.route_id].append(item)
+    for route in routes:
+        windows = by_route.get(route.route_id)
+        if not windows:
+            issues.add(
+                source_id=route.source_id,
+                entity_type="route",
+                entity_id=route.route_id,
+                issue_type="sin_ventana_servicio",
+                description=f"No hay horario de servicio para {route.route_id}",
+                severity=Severity.WARNING,
+                evidence={},
+            )
+        elif windows[0].quality == Quality.ESTIMATED:
+            issues.add(
+                source_id=windows[0].source_id,
+                entity_type="route",
+                entity_id=route.route_id,
+                issue_type="ventana_supuesta",
+                description=(
+                    f"El horario de {route.route_id} es un supuesto del MVP; "
+                    "falta la fuente oficial"
+                ),
+                severity=Severity.WARNING,
+                evidence={"tipos_de_dia": sorted(w.day_type for w in windows)},
+            )
+    return chosen
+
+
+def window_source(source: ServiceWindowSource) -> DataSource:
+    """Fila de `provenance.data_source` de un archivo de ventanas de servicio."""
+    document = source.source
+    return DataSource(
+        source_id=source.source_id,
+        name=source.name,
+        authority=source.authority,
+        source_kind=source.source_kind,
+        source_url=document.get("url"),
+        attribution=source.authority,
+        attribution_url=document.get("url"),
+        fetched_at=f"{source.recorded_at}T00:00:00+00:00",
+        # Un supuesto no tiene documento: su huella es la del propio archivo.
+        sha256=document.get("document_sha256")
+        or checksum(source.model_dump(mode="json")),
+        metadata={
+            "valid_from": source.valid_from,
+            "valid_to": source.valid_to,
+            **{k: document[k] for k in sorted(document) if k != "document_sha256"},
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
 # Fuentes, registros y dataset
 # ---------------------------------------------------------------------------
 
@@ -851,13 +961,15 @@ def build_dataset(
     agencies: list[Agency],
     raw_provenance: Mapping[str, Mapping[str, Any]],
     ruteros: Sequence[Rutero] = (),
+    window_sources: Sequence[ServiceWindowSource] = (),
 ) -> CanonicalDataset:
     """Combina los lotes de un snapshot en la red canónica.
 
     `sources` son las fuentes del catálogo que llegan a la capa canónica;
     todas deben tener lote en `batches`, sin problemas de severidad `error`.
     `ruteros` son los ruteros oficiales transcritos que fijan la secuencia de
-    su variante (ADR-0036).
+    su variante (ADR-0036). `window_sources` son los archivos de ventanas de
+    servicio de `data/reference/service_windows/` (ADR-0038).
     """
     known_agencies = {agency.agency_id for agency in agencies}
     by_id = {source["id"]: source for source in sources}
@@ -915,6 +1027,7 @@ def build_dataset(
     patterns = [p for ps in patterns_by_source.values() for p in ps]
     sequenced = sequence_patterns(patterns, shapes, stops, ruteros, issues)
     directed = split_directions(sequenced, shapes, ruteros, issues)
+    windows = service_windows(routes, patterns, ruteros, window_sources, issues)
 
     used_agencies = {source["agency"] for source in sources}
     return CanonicalDataset(
@@ -927,6 +1040,7 @@ def build_dataset(
                         for source in sources
                     ),
                     *(rutero_source(rutero) for rutero in ruteros),
+                    *(window_source(source) for source in window_sources),
                 ],
                 key=lambda s: s.source_id,
             )
@@ -942,5 +1056,6 @@ def build_dataset(
         patterns=tuple(directed.patterns),
         stops=tuple(sequenced.stops),
         pattern_stops=tuple(directed.pattern_stops),
+        service_windows=tuple(windows),
         issues=tuple(issues.items),
     )

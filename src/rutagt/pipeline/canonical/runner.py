@@ -26,7 +26,12 @@ from rutagt.core.io import (
 )
 from rutagt.core.settings import PROJECT_ROOT
 from rutagt.pipeline.canonical.builder import Source, build_dataset
-from rutagt.pipeline.canonical.models import Agency, CanonicalDataset, Rutero
+from rutagt.pipeline.canonical.models import (
+    Agency,
+    CanonicalDataset,
+    Rutero,
+    ServiceWindowSource,
+)
 from rutagt.pipeline.normalizers.models import StagingBatch
 
 GENERATOR = "rutagt-canonical"
@@ -64,6 +69,20 @@ def load_ruteros(directory: Path) -> list[Rutero]:
         except (OSError, ValidationError) as exc:
             raise ConfigurationError(f"Rutero inválido {path}: {exc}") from exc
     return ruteros
+
+
+def load_window_sources(directory: Path) -> list[ServiceWindowSource]:
+    """Archivos de ventanas de servicio (`*.json`) de un directorio, validados."""
+    sources = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            sources.append(ServiceWindowSource.model_validate_json(path.read_bytes()))
+        except (OSError, ValidationError) as exc:
+            raise ConfigurationError(f"Ventanas inválidas {path}: {exc}") from exc
+    ids = [source.source_id for source in sources]
+    if len(ids) != len(set(ids)):
+        raise ConfigurationError(f"Hay fuentes de ventanas duplicadas en {directory}")
+    return sources
 
 
 def read_verified(path: Path) -> tuple[bytes, dict[str, Any]]:
@@ -105,6 +124,7 @@ def build_snapshot(
     staging_root: Path,
     normalized_root: Path,
     ruteros: list[Rutero] | None = None,
+    window_sources: list[ServiceWindowSource] | None = None,
 ) -> CanonicalDataset:
     """Construye la red canónica de un snapshot y la escribe con su procedencia."""
     snapshot_id = raw_snapshot.name
@@ -126,6 +146,7 @@ def build_snapshot(
         agencies,
         {source["id"]: raw_provenance(raw_snapshot, source) for source in sources},
         ruteros or [],
+        window_sources or [],
     )
     destination = normalized_root / snapshot_id / DATASET_FILE
     body = write_json_atomic(destination, dataset.model_dump(mode="json"))
@@ -154,6 +175,7 @@ def counts(dataset: CanonicalDataset) -> dict[str, Any]:
         "stations": sum(stop.location_type == 1 for stop in dataset.stops),
         "stops": sum(stop.location_type == 0 for stop in dataset.stops),
         "pattern_stops": len(dataset.pattern_stops),
+        "service_windows": len(dataset.service_windows),
         "source_records": len(dataset.source_records),
         "issues": dict(
             sorted(Counter(str(i.evidence["severity"]) for i in dataset.issues).items())

@@ -21,6 +21,7 @@ from rutagt.pipeline.canonical.runner import (
     counts,
     load_agencies,
     load_ruteros,
+    load_window_sources,
 )
 from rutagt.pipeline.sources import load_sources
 
@@ -32,6 +33,7 @@ EXIT_CONFIGURATION_ERROR = 2
 
 AGENCIES_CONFIG = PROJECT_ROOT / "config" / "agencies.json"
 RUTEROS_DIR = PROJECT_ROOT / "data" / "reference" / "ruteros"
+SERVICE_WINDOWS_DIR = PROJECT_ROOT / "data" / "reference" / "service_windows"
 
 
 def build_parser(settings: Settings) -> argparse.ArgumentParser:
@@ -46,6 +48,12 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         type=Path,
         default=RUTEROS_DIR,
         help="Directorio de ruteros oficiales transcritos (ADR-0036)",
+    )
+    parser.add_argument(
+        "--service-windows",
+        type=Path,
+        default=SERVICE_WINDOWS_DIR,
+        help="Directorio de ventanas de servicio transcritas o supuestas (ADR-0038)",
     )
     parser.add_argument(
         "--raw", type=Path, default=settings.data_dir, help="Raíz de los snapshots"
@@ -78,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ConfigurationError("Ninguna fuente del catálogo declara 'agency'")
         agencies = load_agencies(args.agencies)
         ruteros = load_ruteros(args.ruteros)
+        window_sources = load_window_sources(args.service_windows)
         normalized_root = args.normalized or args.raw.parent / "normalized"
         with log_context(snapshot_id=snapshot.name):
             dataset = build_snapshot(
@@ -87,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.staging or args.raw.parent / "staging",
                 normalized_root,
                 ruteros,
+                window_sources,
             )
     except ConfigurationError as exc:
         logger.error("%s", exc)
