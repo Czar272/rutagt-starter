@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "source_id": "rutagt_supuesto_transbordo_mvp",
+  "name": "Supuesto de transbordos por cercanía para el MVP (no oficial)",
+  "source_kind": "project_assumption",
+  "authority": null,
+  "source": {
+    "type": "project_assumption",
+    "ticket": "RGT-48",
+    "basis": "Solo el rutero de la 801 publica transbordos. Entre paradas a 300 m o menos en línea recta se supone una caminata de 1.4 m/s en línea recta a 1.0 m/s con un rodeo del 50 %.",
+    "purpose": "Que el MVP combine rutas en toda la red mientras faltan ruteros oficiales (RGT-49) y la red peatonal de OpenStreetMap (RGT-57). Un transbordo oficial del mismo par lo reemplaza.",
+    "decided_by": "@Czar272"
+  },
+  "recorded_at": "2026-11-30",
+  "valid_from": "2026-11-30",
+  "valid_to": null,
+  "proximity": {
+    "radius_m": 300,
+    "fast_speed_mps": 1.4,
+    "slow_speed_mps": 1.0,
+    "detour_factor": 1.5
+  }
+}
