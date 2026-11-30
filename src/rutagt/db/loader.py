@@ -167,7 +167,15 @@ PATTERN = _Table(
     "transit.route_pattern",
     ("pattern_id",),
     {
-        **_plain("pattern_id", "route_id", "shape_id", "variant_name"),
+        **_plain(
+            "pattern_id",
+            "route_id",
+            "shape_id",
+            "direction_id",
+            "headsign",
+            "variant_name",
+            "is_express",
+        ),
         "status": "'active'",
         "source_id": ":source_id",
         "attributes": "CAST(:attributes AS jsonb)",
