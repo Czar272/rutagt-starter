@@ -163,6 +163,18 @@ INVALID_STATEMENTS = {
     "ventana con tipo de día sin formato": SERVICE_WINDOW.format(
         day_type="Lunes a viernes", sunday="false", start=19800, end=68400
     ),
+    "intervalo máximo menor que el mínimo": (
+        "INSERT INTO transit.headway_band (route_id, day_type, start_seconds, "
+        "end_seconds, min_headway_seconds, max_headway_seconds, valid_from, "
+        "quality, source_id) VALUES ('tubus:route:801', 'daily', 19800, 68400, "
+        "1200, 600, '2026-11-30', 'estimated', 'muniguate_tubus_stops_2025')"
+    ),
+    "franja que termina antes de empezar": (
+        "INSERT INTO transit.headway_band (route_id, day_type, start_seconds, "
+        "end_seconds, min_headway_seconds, max_headway_seconds, valid_from, "
+        "quality, source_id) VALUES ('tubus:route:801', 'daily', 68400, 19800, "
+        "600, 1200, '2026-11-30', 'estimated', 'muniguate_tubus_stops_2025')"
+    ),
     "regla de calidad que asciende de nivel": (
         "UPDATE provenance.quality_rule SET degrades_to = 'official' "
         "WHERE quality = 'verified'"
@@ -248,8 +260,9 @@ def test_audit_columns_and_updated_at_triggers(migrated: Engine) -> None:
         )
 
     # 23 tablas originales + data_issue (D22), feed_version (D17), quality_rule,
-    # entity_source_record (ADR-0035) y service_window (ADR-0038).
-    assert len(tables) == 28
+    # entity_source_record (ADR-0035), service_window (ADR-0038) y
+    # headway_band (ADR-0039).
+    assert len(tables) == 29
     assert created == tables
     assert tables - updated == APPEND_ONLY_TABLES
     assert triggered == updated
