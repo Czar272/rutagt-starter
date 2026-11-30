@@ -29,6 +29,7 @@ from rutagt.pipeline.canonical.builder import Source, build_dataset
 from rutagt.pipeline.canonical.models import (
     Agency,
     CanonicalDataset,
+    FareSource,
     HeadwaySource,
     ReferenceSource,
     Rutero,
@@ -99,6 +100,11 @@ def load_headway_sources(directory: Path) -> list[HeadwaySource]:
     return _load_reference(directory, HeadwaySource, "Intervalos")
 
 
+def load_fare_sources(directory: Path) -> list[FareSource]:
+    """Archivos de tarifas de un directorio (ADR-0040)."""
+    return _load_reference(directory, FareSource, "Tarifas")
+
+
 def read_verified(path: Path) -> tuple[bytes, dict[str, Any]]:
     """Contenido de un archivo y su procedencia, tras verificar el SHA-256."""
     try:
@@ -140,6 +146,7 @@ def build_snapshot(
     ruteros: list[Rutero] | None = None,
     window_sources: list[ServiceWindowSource] | None = None,
     headway_sources: list[HeadwaySource] | None = None,
+    fare_sources: list[FareSource] | None = None,
 ) -> CanonicalDataset:
     """Construye la red canónica de un snapshot y la escribe con su procedencia."""
     snapshot_id = raw_snapshot.name
@@ -163,6 +170,7 @@ def build_snapshot(
         ruteros or [],
         window_sources or [],
         headway_sources or [],
+        fare_sources or [],
     )
     destination = normalized_root / snapshot_id / DATASET_FILE
     body = write_json_atomic(destination, dataset.model_dump(mode="json"))
@@ -193,6 +201,8 @@ def counts(dataset: CanonicalDataset) -> dict[str, Any]:
         "pattern_stops": len(dataset.pattern_stops),
         "service_windows": len(dataset.service_windows),
         "headway_bands": len(dataset.headway_bands),
+        "fare_products": len(dataset.fare_products),
+        "fare_rules": len(dataset.fare_rules),
         "source_records": len(dataset.source_records),
         "issues": dict(
             sorted(Counter(str(i.evidence["severity"]) for i in dataset.issues).items())
