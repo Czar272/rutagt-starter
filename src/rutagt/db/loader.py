@@ -280,6 +280,29 @@ HEADWAY_BAND = _Table(
     },
 )
 
+FARE_PRODUCT = _Table(
+    "transit.fare_product",
+    ("fare_product_id",),
+    {
+        **_plain("fare_product_id", "agency_id", "name"),
+        "amount": "CAST(:amount AS numeric)",
+        "currency": ":currency",
+        "payment_media": "CAST(:payment_media AS text[])",
+        "rider_category": ":rider_category",
+        "valid_from": "CAST(:valid_from AS date)",
+        "valid_to": "CAST(:valid_to AS date)",
+        "quality": "CAST(:quality AS transit.observation_quality)",
+        "source_id": ":source_id",
+    },
+    on_change={
+        "quality_assessed_at": (
+            "CASE WHEN (t.amount, t.payment_media, t.quality) IS DISTINCT FROM "
+            "(EXCLUDED.amount, EXCLUDED.payment_media, EXCLUDED.quality) "
+            "THEN now() ELSE t.quality_assessed_at END"
+        )
+    },
+)
+
 RETIRABLE = {
     "transit.route": "route_id",
     "transit.route_pattern": "pattern_id",
@@ -386,6 +409,58 @@ def _trim_bands(
     for route_id, bands in kept.items():
         result = conn.execute(sql, {"route_id": route_id, "bands": bands})
         counts.retired += result.rowcount
+
+
+def _fare_rules(
+    conn: Connection, dataset: CanonicalDataset, summary: LoadSummary
+) -> None:
+    """Inserta las reglas nuevas; una regla es solo el par producto–ruta."""
+    sql = text(
+        "INSERT INTO transit.fare_rule (fare_product_id, route_id, loaded_by_run) "
+        "VALUES (:fare_product_id, :route_id, :run_id) "
+        "ON CONFLICT (fare_product_id, route_id) DO NOTHING RETURNING 1"
+    )
+    counts = summary.table("transit.fare_rule")
+    for rule in dataset.fare_rules:
+        inserted = conn.execute(
+            sql, {**rule.model_dump(), "run_id": summary.run_id}
+        ).one_or_none()
+        if inserted is None:
+            counts.unchanged += 1
+        else:
+            counts.inserted += 1
+
+
+def _trim_fares(
+    conn: Connection, dataset: CanonicalDataset, summary: LoadSummary
+) -> None:
+    """Quita las reglas que una ruta del dataset ya no tiene y los productos sin uso.
+
+    Una tarifa es detalle de sus rutas: cuando un archivo oficial desplaza al
+    supuesto, las reglas y el producto del supuesto se borran.
+    """
+    kept: dict[str, list[str]] = {route.route_id: [] for route in dataset.routes}
+    for rule in dataset.fare_rules:
+        kept.setdefault(rule.route_id, []).append(rule.fare_product_id)
+    sql = text(
+        "DELETE FROM transit.fare_rule WHERE route_id = :route_id "
+        "AND NOT (fare_product_id = ANY(:products))"
+    )
+    rules = summary.table("transit.fare_rule")
+    for route_id, products in kept.items():
+        rules.retired += conn.execute(
+            sql, {"route_id": route_id, "products": products}
+        ).rowcount
+    unused = conn.execute(
+        text(
+            "DELETE FROM transit.fare_product p "
+            "WHERE NOT (fare_product_id = ANY(:products)) AND NOT EXISTS "
+            "(SELECT 1 FROM transit.fare_rule r "
+            "WHERE r.fare_product_id = p.fare_product_id)"
+        ),
+        {"products": [p.fare_product_id for p in dataset.fare_products]},
+    )
+    summary.table("transit.fare_product").retired += unused.rowcount
 
 
 def _source_records(
@@ -622,6 +697,21 @@ def load_dataset(
         summary,
     )
     _trim_bands(conn, dataset, summary)
+    _upsert(
+        conn,
+        FARE_PRODUCT,
+        (
+            {
+                **f.model_dump(),
+                "payment_media": list(f.payment_media),
+                "quality": str(f.quality),
+            }
+            for f in dataset.fare_products
+        ),
+        summary,
+    )
+    _fare_rules(conn, dataset, summary)
+    _trim_fares(conn, dataset, summary)
 
     for entity_type, entities in (
         ("shape", [(s.shape_id, s.records) for s in dataset.shapes]),

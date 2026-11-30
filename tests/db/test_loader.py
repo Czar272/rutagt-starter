@@ -17,11 +17,12 @@ from sqlalchemy import Engine, text
 from rutagt.core.settings import PROJECT_ROOT
 from rutagt.db import cli
 from rutagt.db.loader import LoadSummary, load_dataset
-from rutagt.pipeline.canonical.models import CanonicalDataset
+from rutagt.pipeline.canonical.models import CanonicalDataset, FareRule, Quality
 from rutagt.pipeline.canonical.runner import (
     build_snapshot,
     canonical_sources,
     load_agencies,
+    load_fare_sources,
     load_headway_sources,
     load_ruteros,
     load_window_sources,
@@ -56,6 +57,7 @@ def normalized(tmp_path_factory: pytest.TempPathFactory) -> Path:
         load_ruteros(PROJECT_ROOT / "data" / "reference" / "ruteros"),
         load_window_sources(PROJECT_ROOT / "data" / "reference" / "service_windows"),
         load_headway_sources(PROJECT_ROOT / "data" / "reference" / "frequencies"),
+        load_fare_sources(PROJECT_ROOT / "data" / "reference" / "fares"),
     )
     return root / "normalized"
 
@@ -437,6 +439,73 @@ def test_loads_headways_as_ranges_and_trims_old_bands(
         (first.start_seconds + 3600, first.end_seconds),
     ]
     assert load(database, dataset, "run-3").tables["transit.headway_band"].retired == 1
+
+
+def test_loads_fares_and_drops_the_ones_a_route_no_longer_uses(
+    database: Engine, dataset: CanonicalDataset
+) -> None:
+    load(database, dataset, "run-1")
+    assert query(
+        database,
+        "SELECT fare_product_id, amount::text, payment_media, quality::text, "
+        "count(r.route_id) FROM transit.fare_product "
+        "JOIN transit.fare_rule r USING (fare_product_id) GROUP BY 1, 2, 3, 4 "
+        "ORDER BY 1",
+    ) == [
+        (
+            "transmetro:fare:general",
+            "1.00",
+            ["tarjeta_ciudadana", "tarjeta_bancaria"],
+            "estimated",
+            sum(r.agency_id == "transmetro" for r in dataset.routes),
+        ),
+        (
+            "tubus:fare:general",
+            "5.00",
+            ["tarjeta_ciudadana", "tarjeta_bancaria"],
+            "estimated",
+            sum(r.agency_id == "tubus" for r in dataset.routes),
+        ),
+    ]
+
+    tubus = next(p for p in dataset.fare_products if p.agency_id == "tubus")
+    official = tubus.model_copy(
+        update={
+            "fare_product_id": "tubus:fare:oficial",
+            "amount": "4.50",
+            "quality": Quality.OFFICIAL,
+        }
+    )
+    route_id = next(
+        r.route_id
+        for r in dataset.fare_rules
+        if r.fare_product_id == tubus.fare_product_id
+    )
+    replaced = dataset.model_copy(
+        update={
+            "fare_products": (*dataset.fare_products, official),
+            "fare_rules": (
+                *(r for r in dataset.fare_rules if r.route_id != route_id),
+                FareRule(fare_product_id=official.fare_product_id, route_id=route_id),
+            ),
+        }
+    )
+
+    summary = load(database, replaced, "run-2")
+
+    assert summary.tables["transit.fare_product"].inserted == 1
+    assert summary.tables["transit.fare_rule"].inserted == 1
+    assert summary.tables["transit.fare_rule"].retired == 1
+    assert query(
+        database,
+        "SELECT fare_product_id FROM transit.fare_rule WHERE route_id = :route",
+        route=route_id,
+    ) == [("tubus:fare:oficial",)]
+
+    back = load(database, dataset, "run-3")
+    assert back.tables["transit.fare_rule"].retired == 1
+    assert back.tables["transit.fare_product"].retired == 1
+    assert not load(database, dataset, "run-4").changed
 
 
 def test_curation_status_is_preserved(
