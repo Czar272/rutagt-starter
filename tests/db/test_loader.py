@@ -22,6 +22,7 @@ from rutagt.pipeline.canonical.runner import (
     build_snapshot,
     canonical_sources,
     load_agencies,
+    load_headway_sources,
     load_ruteros,
     load_window_sources,
 )
@@ -54,6 +55,7 @@ def normalized(tmp_path_factory: pytest.TempPathFactory) -> Path:
         root / "normalized",
         load_ruteros(PROJECT_ROOT / "data" / "reference" / "ruteros"),
         load_window_sources(PROJECT_ROOT / "data" / "reference" / "service_windows"),
+        load_headway_sources(PROJECT_ROOT / "data" / "reference" / "frequencies"),
     )
     return root / "normalized"
 
@@ -401,6 +403,40 @@ def test_windows_that_a_route_no_longer_has_are_removed(
         route=daily.route_id,
     ) == [("daily",)]
     assert not load(database, replaced, "run-3").changed
+
+
+def test_loads_headways_as_ranges_and_trims_old_bands(
+    database: Engine, dataset: CanonicalDataset
+) -> None:
+    load(database, dataset, "run-1")
+    assert query(
+        database,
+        "SELECT DISTINCT min_headway_seconds, max_headway_seconds, quality::text "
+        "FROM transit.headway_band",
+    ) == [(600, 1200, "estimated")]
+
+    first = dataset.headway_bands[0]
+    peak = first.model_copy(update={"end_seconds": first.start_seconds + 3600})
+    rest = first.model_copy(update={"start_seconds": first.start_seconds + 3600})
+    split = dataset.model_copy(
+        update={"headway_bands": (peak, rest, *dataset.headway_bands[1:])}
+    )
+
+    summary = load(database, split, "run-2")
+
+    assert summary.tables["transit.headway_band"].inserted == 1
+    assert summary.tables["transit.headway_band"].updated == 1
+    assert query(
+        database,
+        "SELECT start_seconds, end_seconds FROM transit.headway_band "
+        "WHERE route_id = :route AND day_type = :day ORDER BY 1",
+        route=first.route_id,
+        day=first.day_type,
+    ) == [
+        (first.start_seconds, first.start_seconds + 3600),
+        (first.start_seconds + 3600, first.end_seconds),
+    ]
+    assert load(database, dataset, "run-3").tables["transit.headway_band"].retired == 1
 
 
 def test_curation_status_is_preserved(
