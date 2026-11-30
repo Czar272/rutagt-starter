@@ -42,6 +42,7 @@ RouteId = Annotated[str, Field(pattern=ENTITY_ID.format(kind="route"))]
 PatternId = Annotated[str, Field(pattern=ENTITY_ID.format(kind="pattern"))]
 ShapeId = Annotated[str, Field(pattern=ENTITY_ID.format(kind="shape"))]
 StopId = Annotated[str, Field(pattern=ENTITY_ID.format(kind="stop"))]
+FareId = Annotated[str, Field(pattern=ENTITY_ID.format(kind="fare"))]
 
 
 class CanonicalModel(BaseModel):
@@ -317,6 +318,65 @@ class HeadwaySource(ReferenceSource):
     headways: Annotated[tuple[HeadwayEntry, ...], Field(min_length=1)]
 
 
+PaymentMedium = Literal["efectivo", "tarjeta_ciudadana", "tarjeta_bancaria"]
+"""Medios de pago de `transit.fare_product.payment_media` (ADR-0040)."""
+RiderCategory = Literal["general", "adulto_mayor", "estudiante", "nino", "discapacidad"]
+"""Categorías de pasajero de `transit.fare_product.rider_category`."""
+Amount = Annotated[str, Field(pattern=r"^\d{1,8}\.\d{2}$")]
+"""Monto con dos decimales («5.00»); como texto, para no perder precisión."""
+
+
+class FareProductEntry(CanonicalModel):
+    """Producto tarifario transcrito: cuánto cuesta un viaje y cómo se paga."""
+
+    product_code: AgencyId
+    agency_id: AgencyId
+    name: NonEmpty
+    amount: Amount
+    currency: Literal["GTQ"] = "GTQ"
+    payment_media: Annotated[tuple[PaymentMedium, ...], Field(min_length=1)]
+    rider_category: RiderCategory = "general"
+
+    @model_validator(mode="after")
+    def _distinct_media(self) -> "FareProductEntry":
+        if len(set(self.payment_media)) != len(self.payment_media):
+            raise ValueError("Los medios de pago no pueden repetirse")
+        return self
+
+
+class FareRuleEntry(CanonicalModel):
+    """Rutas en las que vale un producto; «*» cubre las rutas de su agencia.
+
+    Como en las ventanas, «*» aplica a las rutas sin regla propia en el archivo
+    para la misma categoría de pasajero.
+    """
+
+    agency_id: AgencyId
+    product_code: AgencyId
+    route_code: NonEmpty
+
+
+class FareSource(ReferenceSource):
+    """Archivo de `data/reference/fares/`: tarifas de una fuente (ADR-0040)."""
+
+    products: Annotated[tuple[FareProductEntry, ...], Field(min_length=1)]
+    rules: Annotated[tuple[FareRuleEntry, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _known_products(self) -> "FareSource":
+        codes = [(p.agency_id, p.product_code) for p in self.products]
+        if len(codes) != len(set(codes)):
+            raise ValueError("Hay productos repetidos en el archivo")
+        used = [(r.agency_id, r.product_code) for r in self.rules]
+        missing = sorted(set(used) - set(codes))
+        if missing:
+            raise ValueError(f"Reglas con productos inexistentes: {missing}")
+        keys = {(*key, r.route_code) for key, r in zip(used, self.rules, strict=True)}
+        if len(keys) != len(self.rules):
+            raise ValueError("Hay reglas repetidas en el archivo")
+        return self
+
+
 class ServiceWindow(CanonicalModel):
     """Inicio y fin de operación de una ruta en un día (`transit.service_window`)."""
 
@@ -370,6 +430,29 @@ class HeadwayBand(CanonicalModel):
         return self
 
 
+class FareProduct(CanonicalModel):
+    """Producto tarifario con su fuente y calidad (`transit.fare_product`)."""
+
+    fare_product_id: FareId
+    agency_id: AgencyId
+    name: NonEmpty
+    amount: Amount
+    currency: Literal["GTQ"]
+    payment_media: Annotated[tuple[PaymentMedium, ...], Field(min_length=1)]
+    rider_category: RiderCategory
+    valid_from: IsoDate
+    valid_to: IsoDate | None
+    quality: Quality
+    source_id: SourceId
+
+
+class FareRule(CanonicalModel):
+    """Producto que se cobra al abordar una ruta (`transit.fare_rule`)."""
+
+    fare_product_id: FareId
+    route_id: RouteId
+
+
 class CanonicalDataset(CanonicalModel):
     """Red canónica de un snapshot: lo que el cargador escribe en PostGIS."""
 
@@ -384,6 +467,8 @@ class CanonicalDataset(CanonicalModel):
     pattern_stops: tuple[PatternStop, ...] = ()
     service_windows: tuple[ServiceWindow, ...] = ()
     headway_bands: tuple[HeadwayBand, ...] = ()
+    fare_products: tuple[FareProduct, ...] = ()
+    fare_rules: tuple[FareRule, ...] = ()
     issues: tuple[DataIssue, ...]
 
     @property

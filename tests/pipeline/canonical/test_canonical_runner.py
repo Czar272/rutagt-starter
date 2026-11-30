@@ -8,13 +8,14 @@ import pytest
 from rutagt.core.errors import ConfigurationError, SourceError
 from rutagt.core.io import provenance_path, read_json, sha256_bytes, write_json
 from rutagt.core.settings import PROJECT_ROOT
-from rutagt.pipeline.canonical import cli, identifiers
+from rutagt.pipeline.canonical import cli, fares, identifiers
 from rutagt.pipeline.canonical.models import CanonicalDataset, Quality
 from rutagt.pipeline.canonical.runner import (
     DATASET_FILE,
     build_snapshot,
     canonical_sources,
     load_agencies,
+    load_fare_sources,
     load_headway_sources,
     load_ruteros,
     load_window_sources,
@@ -34,6 +35,7 @@ AGENCIES = PROJECT_ROOT / "config" / "agencies.json"
 RUTEROS = PROJECT_ROOT / "data" / "reference" / "ruteros"
 SERVICE_WINDOWS = PROJECT_ROOT / "data" / "reference" / "service_windows"
 FREQUENCIES = PROJECT_ROOT / "data" / "reference" / "frequencies"
+FARES = PROJECT_ROOT / "data" / "reference" / "fares"
 
 
 @pytest.fixture(scope="module")
@@ -57,6 +59,7 @@ def build(layers: Path, normalized: Path) -> CanonicalDataset:
         load_ruteros(RUTEROS),
         load_window_sources(SERVICE_WINDOWS),
         load_headway_sources(FREQUENCIES),
+        load_fare_sources(FARES),
     )
 
 
@@ -187,6 +190,31 @@ def test_routes_have_official_or_assumed_service_windows(
     assert set(quality.values()) == {Quality.ESTIMATED}
     assert assumed == set(quality)
     assert "rutagt_supuesto_horario_mvp" in dataset.source_ids
+
+
+def test_every_route_quotes_a_cost_and_payment_media(
+    layers: Path, tmp_path: Path
+) -> None:
+    dataset = build(layers, tmp_path)
+    issues = {i.issue_type for i in dataset.issues}
+
+    # Sin tarifas oficiales, todas usan el supuesto del MVP (ADR-0040).
+    assert {
+        (p.fare_product_id, p.amount, p.quality) for p in dataset.fare_products
+    } == {
+        ("transmetro:fare:general", "1.00", Quality.ESTIMATED),
+        ("tubus:fare:general", "5.00", Quality.ESTIMATED),
+    }
+    for route in dataset.routes:
+        quotes = fares.quote(
+            [route.route_id], dataset.fare_products, dataset.fare_rules
+        )
+        assert [q.payment_medium for q in quotes] == [
+            "tarjeta_bancaria",
+            "tarjeta_ciudadana",
+        ]
+    assert "tarifa_supuesta" in issues
+    assert "sin_tarifa" not in issues
 
 
 def test_routes_have_headways_as_ranges_within_their_windows(
@@ -333,6 +361,8 @@ def test_rejects_invalid_or_duplicated_window_sources(tmp_path: Path) -> None:
     (tmp_path / "y.json").unlink()
     with pytest.raises(ConfigurationError, match="Intervalos inválidos"):
         load_headway_sources(tmp_path)
+    with pytest.raises(ConfigurationError, match="Tarifas inválidos"):
+        load_fare_sources(tmp_path)
 
 
 def test_rejects_invalid_agencies(tmp_path: Path) -> None:

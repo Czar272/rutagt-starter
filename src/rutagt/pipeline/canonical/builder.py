@@ -46,6 +46,7 @@ from rutagt.pipeline.canonical.directions import (
     split_at_terminal,
     split_reason,
 )
+from rutagt.pipeline.canonical.fares import GENERAL, best_fares, reference_fares
 from rutagt.pipeline.canonical.identifiers import (
     code_order,
     entity_id,
@@ -56,6 +57,9 @@ from rutagt.pipeline.canonical.models import (
     CanonicalDataset,
     DataIssue,
     DataSource,
+    FareProduct,
+    FareRule,
+    FareSource,
     HeadwayBand,
     HeadwaySource,
     Pattern,
@@ -961,6 +965,76 @@ def headway_bands(
     return chosen
 
 
+def fares(
+    routes: Sequence[Route],
+    fare_sources: Sequence[FareSource],
+    issues: _Issues,
+) -> tuple[list[FareProduct], list[FareRule]]:
+    """Productos y reglas de tarifa de cada ruta, de su fuente de mayor calidad."""
+    candidates = []
+    try:
+        for source in fare_sources:
+            found, unknown = reference_fares(source, _routes_by_agency(routes))
+            candidates += found
+            for rule in unknown:
+                issues.add(
+                    source_id=source.source_id,
+                    entity_type="data_source",
+                    entity_id=source.source_id,
+                    issue_type="tarifa_sin_ruta",
+                    description=(
+                        f"La tarifa {rule.product_code} es de la ruta "
+                        f"{rule.route_code} de {rule.agency_id}, que no está en el "
+                        "dataset"
+                    ),
+                    severity=Severity.WARNING,
+                    evidence={"agency_id": rule.agency_id, "route": rule.route_code},
+                )
+        chosen = best_fares(candidates)
+    except ValueError as exc:
+        raise ConfigurationError(f"Tarifas inválidas: {exc}") from exc
+
+    products: dict[str, FareProduct] = {}
+    for fare in chosen:
+        known = products.setdefault(fare.product.fare_product_id, fare.product)
+        if known != fare.product:
+            raise ConfigurationError(
+                f"Tarifas inválidas: {fare.product.fare_product_id} está definido "
+                f"en {known.source_id} y en {fare.product.source_id}"
+            )
+    general = {f.route_id: f for f in chosen if f.product.rider_category == GENERAL}
+    for route in routes:
+        general_fare = general.get(route.route_id)
+        if general_fare is None:
+            issues.add(
+                source_id=route.source_id,
+                entity_type="route",
+                entity_id=route.route_id,
+                issue_type="sin_tarifa",
+                description=f"No hay tarifa general para {route.route_id}",
+                severity=Severity.WARNING,
+                evidence={},
+            )
+        elif general_fare.quality == Quality.ESTIMATED:
+            issues.add(
+                source_id=general_fare.product.source_id,
+                entity_type="route",
+                entity_id=route.route_id,
+                issue_type="tarifa_supuesta",
+                description=(
+                    f"La tarifa de {route.route_id} es un supuesto del MVP; "
+                    "falta la fuente oficial"
+                ),
+                severity=Severity.WARNING,
+                evidence={"producto": general_fare.product.fare_product_id},
+            )
+    rules = [
+        FareRule(fare_product_id=f.product.fare_product_id, route_id=f.route_id)
+        for f in chosen
+    ]
+    return sorted(products.values(), key=lambda p: p.fare_product_id), rules
+
+
 def reference_source(source: ReferenceSource) -> DataSource:
     """Fila de `provenance.data_source` de un archivo de datos operativos."""
     document = source.source
@@ -1073,6 +1147,7 @@ def build_dataset(
     ruteros: Sequence[Rutero] = (),
     window_sources: Sequence[ServiceWindowSource] = (),
     headway_sources: Sequence[HeadwaySource] = (),
+    fare_sources: Sequence[FareSource] = (),
 ) -> CanonicalDataset:
     """Combina los lotes de un snapshot en la red canónica.
 
@@ -1082,7 +1157,8 @@ def build_dataset(
     su variante (ADR-0036). `window_sources` son los archivos de ventanas de
     servicio de `data/reference/service_windows/` (ADR-0038) y
     `headway_sources`, los de intervalos de `data/reference/frequencies/`
-    (ADR-0039).
+    (ADR-0039), y `fare_sources`, los de tarifas de `data/reference/fares/`
+    (ADR-0040).
     """
     known_agencies = {agency.agency_id for agency in agencies}
     by_id = {source["id"]: source for source in sources}
@@ -1142,6 +1218,7 @@ def build_dataset(
     directed = split_directions(sequenced, shapes, ruteros, issues)
     windows = service_windows(routes, patterns, ruteros, window_sources, issues)
     bands = headway_bands(routes, windows, headway_sources, issues)
+    fare_products, fare_rules = fares(routes, fare_sources, issues)
 
     used_agencies = {source["agency"] for source in sources}
     return CanonicalDataset(
@@ -1156,6 +1233,7 @@ def build_dataset(
                     *(rutero_source(rutero) for rutero in ruteros),
                     *(reference_source(source) for source in window_sources),
                     *(reference_source(source) for source in headway_sources),
+                    *(reference_source(source) for source in fare_sources),
                 ],
                 key=lambda s: s.source_id,
             )
@@ -1173,5 +1251,7 @@ def build_dataset(
         pattern_stops=tuple(directed.pattern_stops),
         service_windows=tuple(windows),
         headway_bands=tuple(bands),
+        fare_products=tuple(fare_products),
+        fare_rules=tuple(fare_rules),
         issues=tuple(issues.items),
     )
