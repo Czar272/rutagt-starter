@@ -13,14 +13,22 @@ Fuentes, de mayor a menor confianza (ADR-0031):
 
 Cada ruta toma las ventanas de su fuente de mayor calidad; no se mezclan
 fuentes de calidad distinta en una misma ruta.
+
+Los intervalos entre buses (ADR-0039) siguen las mismas reglas: son franjas
+con un rango `min`–`max`, nunca horarios de salida, y una franja sin horas
+cubre toda la ventana de su tipo de día.
 """
 
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from typing import Protocol
 
 from rutagt.pipeline.canonical.models import (
     DayType,
+    HeadwayBand,
+    HeadwayEntry,
+    HeadwaySource,
     Quality,
     Rutero,
     ServiceWindow,
@@ -136,45 +144,81 @@ def rutero_windows(rutero: Rutero, route_id: str) -> list[ServiceWindow]:
     return result
 
 
-def reference_windows(
-    source: ServiceWindowSource, routes_by_agency: Mapping[str, Sequence[str]]
-) -> tuple[list[ServiceWindow], list[ServiceWindowEntry]]:
-    """Ventanas de un archivo de referencia y las entradas de rutas desconocidas.
+class _RouteEntry(Protocol):
+    @property
+    def agency_id(self) -> str: ...
+    @property
+    def route_code(self) -> str: ...
+
+
+class _RouteItem(Protocol):
+    @property
+    def route_id(self) -> str: ...
+    @property
+    def quality(self) -> Quality: ...
+
+
+def expand_routes[EntryT: _RouteEntry](
+    entries: Sequence[EntryT], routes_by_agency: Mapping[str, Sequence[str]]
+) -> tuple[list[tuple[EntryT, str]], list[EntryT]]:
+    """Ruta de cada entrada y las entradas de rutas desconocidas.
 
     `routes_by_agency` da los códigos de ruta del dataset por agencia. Una
     entrada «*» cubre las rutas de su agencia sin entrada propia en el archivo.
     """
-    specific = {
-        (entry.agency_id, entry.route_code, entry.day_type)
-        for entry in source.windows
+    explicit = {
+        (entry.agency_id, entry.route_code)
+        for entry in entries
         if entry.route_code != ALL_ROUTES
     }
-    explicit_routes = {(a, r) for a, r, _ in specific}
-    windows = []
+    expanded = []
     unknown = []
-    for entry in source.windows:
+    for entry in entries:
         known = routes_by_agency.get(entry.agency_id, ())
         if entry.route_code == ALL_ROUTES:
-            codes = [c for c in known if (entry.agency_id, c) not in explicit_routes]
+            codes = [c for c in known if (entry.agency_id, c) not in explicit]
         elif entry.route_code in known:
             codes = [entry.route_code]
         else:
             unknown.append(entry)
             continue
-        windows += [
-            window(
-                f"{entry.agency_id}:route:{code}",
-                entry.day_type,
-                entry.start,
-                entry.end,
-                valid_from=source.valid_from,
-                valid_to=source.valid_to,
-                quality=source.quality,
-                source_id=source.source_id,
-            )
-            for code in codes
-        ]
+        expanded += [(entry, f"{entry.agency_id}:route:{code}") for code in codes]
+    return expanded, unknown
+
+
+def reference_windows(
+    source: ServiceWindowSource, routes_by_agency: Mapping[str, Sequence[str]]
+) -> tuple[list[ServiceWindow], list[ServiceWindowEntry]]:
+    """Ventanas de un archivo de referencia y las entradas de rutas desconocidas."""
+    expanded, unknown = expand_routes(source.windows, routes_by_agency)
+    windows = [
+        window(
+            route_id,
+            entry.day_type,
+            entry.start,
+            entry.end,
+            valid_from=source.valid_from,
+            valid_to=source.valid_to,
+            quality=source.quality,
+            source_id=source.source_id,
+        )
+        for entry, route_id in expanded
+    ]
     return windows, unknown
+
+
+def best_by_route[ItemT: _RouteItem](
+    candidates: Iterable[ItemT],
+) -> dict[str, list[ItemT]]:
+    """Por ruta, los elementos de su fuente de mayor calidad."""
+    by_route: dict[str, list[ItemT]] = defaultdict(list)
+    for candidate in candidates:
+        by_route[candidate.route_id].append(candidate)
+    chosen = {}
+    for route_id in sorted(by_route):
+        level = min((i.quality for i in by_route[route_id]), key=QUALITY_ORDER.index)
+        chosen[route_id] = [i for i in by_route[route_id] if i.quality == level]
+    return chosen
 
 
 def best_windows(candidates: Iterable[ServiceWindow]) -> list[ServiceWindow]:
@@ -183,16 +227,9 @@ def best_windows(candidates: Iterable[ServiceWindow]) -> list[ServiceWindow]:
     Lanza `ValueError` si, en ese nivel, un día queda cubierto dos veces: las
     fuentes se contradicen y hay que resolverlo en los archivos de referencia.
     """
-    by_route: dict[str, list[ServiceWindow]] = defaultdict(list)
-    for candidate in candidates:
-        by_route[candidate.route_id].append(candidate)
     chosen = []
-    for route_id in sorted(by_route):
-        level = min((w.quality for w in by_route[route_id]), key=QUALITY_ORDER.index)
-        windows = sorted(
-            (w for w in by_route[route_id] if w.quality == level),
-            key=lambda w: w.day_type,
-        )
+    for route_id, found in best_by_route(candidates).items():
+        windows = sorted(found, key=lambda w: w.day_type)
         covered: dict[str, DayType] = {}
         for item in windows:
             for day in (d for d in DAY_ORDER if d in DAY_TYPES[item.day_type]):
@@ -204,3 +241,77 @@ def best_windows(candidates: Iterable[ServiceWindow]) -> list[ServiceWindow]:
                 covered[day] = item.day_type
         chosen += windows
     return chosen
+
+
+def reference_headways(
+    source: HeadwaySource,
+    routes_by_agency: Mapping[str, Sequence[str]],
+    windows: Mapping[tuple[str, str], ServiceWindow],
+) -> tuple[list[HeadwayBand], list[HeadwayEntry], list[tuple[str, HeadwayEntry]]]:
+    """Franjas de un archivo de intervalos.
+
+    Devuelve las franjas, las entradas de rutas desconocidas y las entradas
+    sin horas cuya ruta no tiene ventana de ese tipo de día (`windows` va por
+    ruta y tipo de día), que no se pueden ubicar.
+    """
+    expanded, unknown = expand_routes(source.headways, routes_by_agency)
+    bands = []
+    unplaced = []
+    for entry, route_id in expanded:
+        if entry.start is not None and entry.end is not None:
+            start, end = seconds(entry.start), seconds(entry.end)
+        elif (route_id, entry.day_type) in windows:
+            service = windows[route_id, entry.day_type]
+            start, end = service.start_seconds, service.end_seconds
+        else:
+            unplaced.append((route_id, entry))
+            continue
+        bands.append(
+            HeadwayBand(
+                route_id=route_id,
+                day_type=entry.day_type,
+                start_seconds=start,
+                end_seconds=end,
+                min_headway_seconds=entry.min_minutes * 60,
+                max_headway_seconds=entry.max_minutes * 60,
+                valid_from=source.valid_from,
+                valid_to=source.valid_to,
+                quality=source.quality,
+                source_id=source.source_id,
+            )
+        )
+    return bands, unknown, unplaced
+
+
+def best_bands(candidates: Iterable[HeadwayBand]) -> list[HeadwayBand]:
+    """Franjas de la fuente de mayor calidad de cada ruta.
+
+    Lanza `ValueError` si dos franjas de ese nivel se superponen en un mismo
+    día y hora.
+    """
+    chosen = []
+    for route_id, found in best_by_route(candidates).items():
+        bands = sorted(found, key=lambda b: (b.day_type, b.start_seconds))
+        for i, band in enumerate(bands):
+            for other in bands[i + 1 :]:
+                shared = DAY_TYPES[band.day_type] & DAY_TYPES[other.day_type]
+                if shared and (
+                    band.start_seconds < other.end_seconds
+                    and other.start_seconds < band.end_seconds
+                ):
+                    raise ValueError(
+                        f"{route_id} tiene franjas superpuestas: {band.day_type} "
+                        f"desde {band.start_seconds} s y {other.day_type} "
+                        f"desde {other.start_seconds} s"
+                    )
+        chosen += bands
+    return chosen
+
+
+def within_window(band: HeadwayBand, service: ServiceWindow | None) -> bool:
+    """Indica si la franja cae dentro de la ventana de su tipo de día."""
+    return (
+        service is not None
+        and service.start_seconds <= band.start_seconds
+        and band.end_seconds <= service.end_seconds
+    )

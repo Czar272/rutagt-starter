@@ -248,11 +248,12 @@ class ServiceWindowEntry(CanonicalModel):
     end: ServiceTime
 
 
-class ServiceWindowSource(CanonicalModel):
-    """Archivo de `data/reference/service_windows/`: horarios de una fuente.
+class ReferenceSource(CanonicalModel):
+    """Cabecera de un archivo de datos operativos transcritos o supuestos.
 
     `source_kind` `project_assumption` declara un supuesto del proyecto (el
-    horario del MVP); su calidad es `estimated` y nunca `official`.
+    horario o la frecuencia del MVP); su calidad es `estimated` y nunca
+    `official` (ADR-0038).
     """
 
     schema_version: Literal[1]
@@ -271,7 +272,6 @@ class ServiceWindowSource(CanonicalModel):
     """Fecha en que se transcribió o se declaró el supuesto."""
     valid_from: IsoDate
     valid_to: IsoDate | None = None
-    windows: Annotated[tuple[ServiceWindowEntry, ...], Field(min_length=1)]
 
     @property
     def quality(self) -> Quality:
@@ -279,6 +279,42 @@ class ServiceWindowSource(CanonicalModel):
         if self.source_kind == "project_assumption":
             return Quality.ESTIMATED
         return Quality.OFFICIAL
+
+
+class ServiceWindowSource(ReferenceSource):
+    """Archivo de `data/reference/service_windows/`: horarios de una fuente."""
+
+    windows: Annotated[tuple[ServiceWindowEntry, ...], Field(min_length=1)]
+
+
+class HeadwayEntry(CanonicalModel):
+    """Intervalo transcrito: cada cuánto pasa una ruta en una franja (ADR-0039).
+
+    Sin `start` ni `end`, la franja es toda la ventana de servicio de la ruta
+    en ese tipo de día. `route_code` «*» funciona como en las ventanas.
+    """
+
+    agency_id: AgencyId
+    route_code: NonEmpty
+    day_type: DayType
+    start: ServiceTime | None = None
+    end: ServiceTime | None = None
+    min_minutes: Annotated[int, Field(gt=0)]
+    max_minutes: Annotated[int, Field(gt=0)]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "HeadwayEntry":
+        if (self.start is None) != (self.end is None):
+            raise ValueError("La franja necesita inicio y fin, o ninguno de los dos")
+        if self.max_minutes < self.min_minutes:
+            raise ValueError("El intervalo máximo no puede ser menor que el mínimo")
+        return self
+
+
+class HeadwaySource(ReferenceSource):
+    """Archivo de `data/reference/frequencies/`: intervalos de una fuente."""
+
+    headways: Annotated[tuple[HeadwayEntry, ...], Field(min_length=1)]
 
 
 class ServiceWindow(CanonicalModel):
@@ -308,6 +344,32 @@ class ServiceWindow(CanonicalModel):
         return self
 
 
+class HeadwayBand(CanonicalModel):
+    """Intervalo entre buses de una ruta en una franja (`transit.headway_band`).
+
+    Es un rango (`min`–`max`), nunca un horario de salidas (ADR-0024, ADR-0039).
+    """
+
+    route_id: RouteId
+    day_type: DayType
+    start_seconds: Annotated[int, Field(ge=0)]
+    end_seconds: int
+    min_headway_seconds: Annotated[int, Field(gt=0)]
+    max_headway_seconds: int
+    valid_from: IsoDate
+    valid_to: IsoDate | None
+    quality: Quality
+    source_id: SourceId
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "HeadwayBand":
+        if self.end_seconds <= self.start_seconds:
+            raise ValueError("La franja debe terminar después de empezar")
+        if self.max_headway_seconds < self.min_headway_seconds:
+            raise ValueError("El intervalo máximo no puede ser menor que el mínimo")
+        return self
+
+
 class CanonicalDataset(CanonicalModel):
     """Red canónica de un snapshot: lo que el cargador escribe en PostGIS."""
 
@@ -321,6 +383,7 @@ class CanonicalDataset(CanonicalModel):
     stops: tuple[Stop, ...]
     pattern_stops: tuple[PatternStop, ...] = ()
     service_windows: tuple[ServiceWindow, ...] = ()
+    headway_bands: tuple[HeadwayBand, ...] = ()
     issues: tuple[DataIssue, ...]
 
     @property
