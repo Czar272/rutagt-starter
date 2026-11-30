@@ -23,6 +23,7 @@ from rutagt.pipeline.canonical.runner import (
     canonical_sources,
     load_agencies,
     load_ruteros,
+    load_window_sources,
 )
 from rutagt.pipeline.normalizers.runner import (
     normalize_snapshot,
@@ -52,6 +53,7 @@ def normalized(tmp_path_factory: pytest.TempPathFactory) -> Path:
         root / "staging",
         root / "normalized",
         load_ruteros(PROJECT_ROOT / "data" / "reference" / "ruteros"),
+        load_window_sources(PROJECT_ROOT / "data" / "reference" / "service_windows"),
     )
     return root / "normalized"
 
@@ -330,6 +332,75 @@ def test_a_shorter_sequence_drops_the_extra_positions(
         == 20
     )
     assert not load(database, shorter, "run-3").changed
+
+
+def test_loads_service_windows_with_source_and_quality(
+    database: Engine, dataset: CanonicalDataset
+) -> None:
+    load(database, dataset, "run-1")
+
+    assert query(
+        database,
+        "SELECT w.day_type, w.start_seconds, w.end_seconds, w.sunday, w.holidays, "
+        "w.valid_from::text, w.quality::text, s.source_kind::text "
+        "FROM transit.service_window w JOIN provenance.data_source s USING (source_id) "
+        "WHERE w.route_id = 'tubus:route:801' ORDER BY 1",
+    ) == [
+        (
+            "monday_saturday",
+            19800,
+            68400,
+            False,
+            False,
+            "2025-03-01",
+            "official",
+            "official_open_data",
+        ),
+        (
+            "sunday_holidays",
+            21600,
+            64800,
+            True,
+            True,
+            "2025-03-01",
+            "official",
+            "official_open_data",
+        ),
+    ]
+    assert query(
+        database,
+        "SELECT DISTINCT w.quality::text, s.source_kind::text "
+        "FROM transit.service_window w JOIN provenance.data_source s USING (source_id) "
+        "WHERE w.route_id <> 'tubus:route:801'",
+    ) == [("estimated", "project_assumption")]
+
+
+def test_windows_that_a_route_no_longer_has_are_removed(
+    database: Engine, dataset: CanonicalDataset
+) -> None:
+    load(database, dataset, "run-1")
+    daily = dataset.service_windows[0].model_copy(
+        update={"day_type": "daily", "sunday": True}
+    )
+    replaced = dataset.model_copy(
+        update={
+            "service_windows": (
+                daily,
+                *(w for w in dataset.service_windows if w.route_id != daily.route_id),
+            )
+        }
+    )
+
+    summary = load(database, replaced, "run-2")
+
+    assert summary.tables["transit.service_window"].inserted == 1
+    assert summary.tables["transit.service_window"].retired == 2
+    assert query(
+        database,
+        "SELECT day_type FROM transit.service_window WHERE route_id = :route",
+        route=daily.route_id,
+    ) == [("daily",)]
+    assert not load(database, replaced, "run-3").changed
 
 
 def test_curation_status_is_preserved(

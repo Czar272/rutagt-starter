@@ -220,6 +220,38 @@ STOP = _Table(
     },
 )
 
+SERVICE_WINDOW = _Table(
+    "transit.service_window",
+    ("route_id", "day_type"),
+    {
+        **_plain(
+            "route_id",
+            "day_type",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+            "holidays",
+            "start_seconds",
+            "end_seconds",
+        ),
+        "valid_from": "CAST(:valid_from AS date)",
+        "valid_to": "CAST(:valid_to AS date)",
+        "quality": "CAST(:quality AS transit.observation_quality)",
+        "source_id": ":source_id",
+    },
+    on_change={
+        "quality_assessed_at": (
+            "CASE WHEN (t.start_seconds, t.end_seconds, t.quality) IS DISTINCT "
+            "FROM (EXCLUDED.start_seconds, EXCLUDED.end_seconds, EXCLUDED.quality) "
+            "THEN now() ELSE t.quality_assessed_at END"
+        )
+    },
+)
+
 RETIRABLE = {
     "transit.route": "route_id",
     "transit.route_pattern": "pattern_id",
@@ -284,6 +316,28 @@ def _trim_sequences(
             sql,
             {"pattern_id": pattern.pattern_id, "length": lengths[pattern.pattern_id]},
         )
+        counts.retired += result.rowcount
+
+
+def _trim_windows(
+    conn: Connection, dataset: CanonicalDataset, summary: LoadSummary
+) -> None:
+    """Quita las ventanas que una ruta del dataset ya no tiene.
+
+    Como `pattern_stop`, una ventana es detalle de su ruta: el tipo de día que
+    desaparece (p. ej., el supuesto que reemplaza un horario oficial con otros
+    tipos de día) se borra en vez de retirarse.
+    """
+    kept: dict[str, list[str]] = {route.route_id: [] for route in dataset.routes}
+    for window in dataset.service_windows:
+        kept.setdefault(window.route_id, []).append(window.day_type)
+    sql = text(
+        "DELETE FROM transit.service_window "
+        "WHERE route_id = :route_id AND NOT (day_type = ANY(:day_types))"
+    )
+    counts = summary.table("transit.service_window")
+    for route_id, day_types in kept.items():
+        result = conn.execute(sql, {"route_id": route_id, "day_types": day_types})
         counts.retired += result.rowcount
 
 
@@ -504,6 +558,16 @@ def load_dataset(
         summary,
     )
     _trim_sequences(conn, dataset, summary)
+    _upsert(
+        conn,
+        SERVICE_WINDOW,
+        (
+            {**w.model_dump(), "quality": str(w.quality)}
+            for w in dataset.service_windows
+        ),
+        summary,
+    )
+    _trim_windows(conn, dataset, summary)
 
     for entity_type, entities in (
         ("shape", [(s.shape_id, s.records) for s in dataset.shapes]),
