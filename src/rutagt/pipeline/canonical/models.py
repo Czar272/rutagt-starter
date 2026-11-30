@@ -116,16 +116,21 @@ class Shape(CanonicalModel):
 
 
 class Pattern(CanonicalModel):
-    """Variante de una ruta con su trazado (`transit.route_pattern`).
+    """Variante de una ruta en un sentido, con su trazado (`transit.route_pattern`).
 
+    `direction_id` queda vacío mientras no se conoce el sentido (ADR-0037).
     `attributes` guarda lo que no tiene columna propia: si el trazado es un
-    circuito y cuál es su parada terminal según el rutero (ADR-0036).
+    circuito, cuál es su parada terminal según el rutero (ADR-0036) y, en un
+    sentido, la variante completa de la que sale (`variant_pattern_id`).
     """
 
     pattern_id: PatternId
     route_id: RouteId
     shape_id: ShapeId | None
     variant_name: str | None
+    direction_id: Literal[0, 1] | None = None
+    headsign: str | None = None
+    is_express: bool = False
     source_id: SourceId
     records: tuple[RecordRef, ...]
     attributes: dict[str, Any] = Field(default_factory=dict)
