@@ -61,6 +61,7 @@ src/rutagt/
 │   │   ├── directions.py       # sentidos de cada variante en la terminal del rutero (ADR-0037)
 │   │   ├── service.py          # ventanas de servicio e intervalos por franja (ADR-0038, ADR-0039)
 │   │   ├── fares.py            # tarifas, medios de pago y costo por abordaje (ADR-0040)
+│   │   ├── transfers.py        # transbordos a pie: rutero y cercanía (ADR-0041)
 │   │   ├── runner.py           # lectura verificada de staging y escritura de normalized
 │   │   └── cli.py              # punto de entrada `rutagt-canonical`
 │   └── exporters/              # Sprint 8 (GTFS)
