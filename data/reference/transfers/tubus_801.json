@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "source_id": "muniguate_rutero_801_transbordos",
+  "name": "Rutero oficial 801: cercanía con Transmetro/TuBus a minutos caminando",
+  "source_kind": "official_open_data",
+  "authority": "Municipalidad de Guatemala",
+  "source": {
+    "type": "official_rutero",
+    "url": "https://www.muniguate.com/movilidadurbana/wp-content/uploads/sites/33/2025/06/V4-Mapa-y-Rutero-individual-Ruta-801-c.pdf",
+    "document": "V4-Mapa-y-Rutero-individual-Ruta-801-c.pdf",
+    "document_sha256": "fe8f57f49d0b9f59b587b4efc6228e301f8ab89d25277fa15f06fc7de62b39d2",
+    "version": "4",
+    "page": 3,
+    "table": "Cercanía con Transmetro/TuBus a minutos caminando",
+    "ticket": "RGT-48",
+    "interpretation": "Las paradas del rutero se ubican con layer_external_id de data/reference/ruteros/tubus_801.json. «Sentido sur» de la Línea 7 es el andén hacia USAC Periférico y «sentido norte», el andén hacia La Merced (direction_hint de la capa), lo que coincide con la distancia de cada andén. «Ruta 305» es la parada más cercana de esa ruta a la terminal (339 m en línea recta)."
+  },
+  "recorded_at": "2026-11-30",
+  "valid_from": "2025-03-01",
+  "valid_to": null,
+  "transfers": [
+    {
+      "from_stop_id": "tubus:stop:parada-069",
+      "to_stop_id": "transmetro:stop:bethania.1",
+      "min_minutes": 0,
+      "max_minutes": 0,
+      "label": "#069: ± 0 min Estación Bethania sentido sur"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-070",
+      "to_stop_id": "transmetro:stop:4-de-febrero.2",
+      "min_minutes": 1,
+      "max_minutes": 1,
+      "label": "#070: ± 1 min Estación 4 de Febrero sentido sur"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-072",
+      "to_stop_id": "transmetro:stop:villa-linda.2",
+      "min_minutes": 0,
+      "max_minutes": 0,
+      "label": "#072: ± 0 min Estación Villa Linda sentido sur"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-082",
+      "to_stop_id": "transmetro:stop:trebol.1",
+      "min_minutes": 4,
+      "max_minutes": 4,
+      "label": "#082: ± 4 min Estación Trébol"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-083",
+      "to_stop_id": "transmetro:stop:trebol.1",
+      "min_minutes": 7,
+      "max_minutes": 7,
+      "label": "#083: ± 7 min Estación Trébol"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-087",
+      "to_stop_id": "transmetro:stop:industria.1",
+      "min_minutes": 5,
+      "max_minutes": 7,
+      "label": "#087: ± 5 a 7 min Estaciones Industria y Seis 26"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-087",
+      "to_stop_id": "transmetro:stop:seis-26.1",
+      "min_minutes": 5,
+      "max_minutes": 7,
+      "label": "#087: ± 5 a 7 min Estaciones Industria y Seis 26"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-087",
+      "to_stop_id": "tubus:stop:parada-144",
+      "min_minutes": 4,
+      "max_minutes": 4,
+      "label": "#087: ± 4 min Ruta 305"
+    },
+    {
+      "from_stop_id": "tubus:stop:trebol-zona-8",
+      "to_stop_id": "transmetro:stop:trebol.1",
+      "min_minutes": 9,
+      "max_minutes": 9,
+      "label": "#092: ± 9 min Estación Trébol"
+    },
+    {
+      "from_stop_id": "tubus:stop:trebol-zona-3",
+      "to_stop_id": "transmetro:stop:santa-cecilia.1",
+      "min_minutes": 5,
+      "max_minutes": 5,
+      "label": "#093: ± 5 min Estación Santa Cecilia"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-103",
+      "to_stop_id": "transmetro:stop:villa-linda.1",
+      "min_minutes": 0,
+      "max_minutes": 0,
+      "label": "#102: ± 0 min Estación Villa Linda sentido norte"
+    },
+    {
+      "from_stop_id": "tubus:stop:parada-105.1",
+      "to_stop_id": "transmetro:stop:4-de-febrero.1",
+      "min_minutes": 0,
+      "max_minutes": 0,
+      "label": "#104: ± 0 min Estación 4 de Febrero sentido norte"
+    }
+  ]
+}
