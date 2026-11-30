@@ -16,6 +16,10 @@ Función pura: recibe los lotes ya leídos y la configuración, y devuelve un
 - **Problemas**: los de staging pasan a `data_issue` sobre la entidad de su
   registro; el constructor añade `estacion_dispersa`, `nombres_unificados` y
   `sentido_contradictorio`.
+- **Sentidos** (ADR-0037): una variante con secuencia de rutero se divide en
+  sus dos sentidos en la parada terminal; sin terminal queda entera, sin
+  `direction_id`, con `sentido_sin_dividir`. Las variantes de una ruta con las
+  mismas paradas en el mismo orden quedan con `variante_igual`.
 
 No fusiona paradas distintas por cercanía ni resuelve duplicados posibles
 (`numero_repetido`, `sentido_duplicado`): quedan como incidencias abiertas
@@ -30,6 +34,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from rutagt.core.errors import ConfigurationError, SourceError
+from rutagt.pipeline.canonical.directions import (
+    is_express,
+    split_at_terminal,
+    split_reason,
+)
 from rutagt.pipeline.canonical.identifiers import (
     code_order,
     entity_id,
@@ -648,6 +657,114 @@ def sequence_patterns(
 
 
 # ---------------------------------------------------------------------------
+# Sentidos y variantes (ADR-0037)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Directed:
+    patterns: list[Pattern]
+    shapes: list[Shape]
+    pattern_stops: list[PatternStop]
+
+
+def _same_stops(
+    patterns: list[Pattern], pattern_stops: list[PatternStop], issues: _Issues
+) -> None:
+    """Señala las variantes de una ruta que no se distinguen por sus paradas."""
+    sequences: dict[str, list[str]] = defaultdict(list)
+    for pattern_stop in pattern_stops:
+        sequences[pattern_stop.pattern_id].append(pattern_stop.stop_id)
+    first: dict[tuple[str, tuple[str, ...]], Pattern] = {}
+    for pattern in patterns:
+        stop_ids = tuple(sequences.get(pattern.pattern_id, ()))
+        if not stop_ids:
+            continue
+        key = (pattern.route_id, stop_ids)
+        if key not in first:
+            first[key] = pattern
+            continue
+        issues.add(
+            source_id=pattern.source_id,
+            entity_type="route_pattern",
+            entity_id=pattern.pattern_id,
+            issue_type="variante_igual",
+            description=(
+                f"{pattern.pattern_id} tiene las mismas paradas, en el mismo "
+                f"orden, que {first[key].pattern_id}"
+            ),
+            severity=Severity.WARNING,
+            evidence={"igual_a": first[key].pattern_id, "paradas": len(stop_ids)},
+        )
+
+
+def split_directions(
+    sequenced: _Sequenced,
+    shapes: list[Shape],
+    ruteros: Sequence[Rutero],
+    issues: _Issues,
+) -> _Directed:
+    """Divide cada variante en sus sentidos cuando su rutero da la terminal."""
+    shape_by_id = {shape.shape_id: shape for shape in shapes}
+    route_names = {
+        entity_id(r.agency_id, "pattern", r.pattern_code): r.route_name for r in ruteros
+    }
+    locations = {stop.stop_id: stop.location for stop in sequenced.stops}
+    by_pattern: dict[str, list[PatternStop]] = defaultdict(list)
+    for pattern_stop in sequenced.pattern_stops:
+        by_pattern[pattern_stop.pattern_id].append(pattern_stop)
+
+    result = _Directed(patterns=[], shapes=list(shapes), pattern_stops=[])
+    for variant in sequenced.patterns:
+        pattern = variant.model_copy(
+            update={"is_express": is_express(variant.variant_name)}
+        )
+        sequence = by_pattern.get(pattern.pattern_id, [])
+        shape = shape_by_id.get(pattern.shape_id or "")
+        directions = (
+            split_at_terminal(
+                pattern,
+                shape,
+                sequence,
+                locations,
+                route_names.get(pattern.pattern_id, ""),
+            )
+            if sequence and shape is not None
+            else None
+        )
+        if directions is None:
+            result.patterns.append(pattern)
+            result.pattern_stops += sequence
+            if sequence:
+                reason = split_reason(pattern, shape)
+                issues.add(
+                    source_id=pattern.source_id,
+                    entity_type="route_pattern",
+                    entity_id=pattern.pattern_id,
+                    issue_type="sentido_sin_dividir",
+                    description=(
+                        f"No se conoce el sentido de {pattern.pattern_id}: "
+                        + {
+                            "sin_terminal": "falta la parada terminal de su rutero",
+                            "trazado_abierto": "su trazado no es un circuito",
+                            "terminal_en_extremo": (
+                                "la terminal es la primera o la última parada"
+                            ),
+                        }[reason]
+                    ),
+                    severity=Severity.WARNING,
+                    evidence={"motivo": reason},
+                )
+            continue
+        for direction in directions:
+            result.patterns.append(direction.pattern)
+            result.shapes.append(direction.shape)
+            result.pattern_stops += direction.pattern_stops
+    _same_stops(result.patterns, result.pattern_stops, issues)
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Fuentes, registros y dataset
 # ---------------------------------------------------------------------------
 
@@ -797,6 +914,7 @@ def build_dataset(
 
     patterns = [p for ps in patterns_by_source.values() for p in ps]
     sequenced = sequence_patterns(patterns, shapes, stops, ruteros, issues)
+    directed = split_directions(sequenced, shapes, ruteros, issues)
 
     used_agencies = {source["agency"] for source in sources}
     return CanonicalDataset(
@@ -820,9 +938,9 @@ def build_dataset(
         ),
         agencies=tuple(a for a in agencies if a.agency_id in used_agencies),
         routes=tuple(routes),
-        shapes=tuple(shapes),
-        patterns=tuple(sequenced.patterns),
+        shapes=tuple(directed.shapes),
+        patterns=tuple(directed.patterns),
         stops=tuple(sequenced.stops),
-        pattern_stops=tuple(sequenced.pattern_stops),
+        pattern_stops=tuple(directed.pattern_stops),
         issues=tuple(issues.items),
     )

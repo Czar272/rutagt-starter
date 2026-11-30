@@ -86,27 +86,46 @@ def test_route_801_follows_the_official_rutero(layers: Path, tmp_path: Path) -> 
     dataset = build(layers, tmp_path)
     stops = {stop.stop_id: stop for stop in dataset.stops}
     rutero = load_ruteros(RUTEROS)[0]
-    sequence = [p for p in dataset.pattern_stops if p.pattern_id == "tubus:pattern:801"]
-    pattern = next(p for p in dataset.patterns if p.pattern_id == "tubus:pattern:801")
+    patterns = {p.pattern_id: p for p in dataset.patterns}
+    outbound, inbound = (
+        [p for p in dataset.pattern_stops if p.pattern_id == f"tubus:pattern:801.{d}"]
+        for d in (0, 1)
+    )
+    # Ida hasta la terminal y regreso desde ella hasta el origen (ADR-0037).
+    sequence = outbound + inbound[1:-1]
 
     # Reproduce la revisión manual de RGT-127: cada parada del rutero, en orden,
     # en el registro que eligió la revisión.
-    assert [p.stop_sequence for p in sequence] == list(range(1, 48))
+    assert "tubus:pattern:801" not in patterns
+    assert [len(outbound), len(inbound)] == [25, 24]
+    assert [p.stop_sequence for p in inbound] == list(range(1, 25))
     assert [
         official.layer_external_id in {r.external_id for r in stops[p.stop_id].records}
         for official, p in zip(rutero.stops, sequence, strict=True)
     ] == [True] * 47
     assert {p.sequence_quality for p in sequence} == {Quality.OFFICIAL}
-    distances = [p.shape_dist_traveled_m or 0.0 for p in sequence]
-    assert None not in {p.shape_dist_traveled_m for p in sequence}
-    assert distances == sorted(distances)
+    for direction in (outbound, inbound):
+        distances = [p.shape_dist_traveled_m for p in direction]
+        assert distances[0] == 0.0
+        assert distances == sorted(d for d in distances if d is not None)
     # El código oficial corrige la numeración corrida del nombre.
     assert stops[sequence[35].stop_id].stop_name == "Parada 100"
     assert stops[sequence[35].stop_id].stop_code == "098"
-    assert pattern.attributes == {
-        "circuit": True,
+    terminal = "tubus:stop:parada-087"
+    assert (outbound[-1].stop_id, inbound[0].stop_id) == (terminal, terminal)
+    assert inbound[-1].stop_id == outbound[0].stop_id
+    assert [
+        (p.direction_id, p.headsign, p.shape_id)
+        for p in (patterns["tubus:pattern:801.0"], patterns["tubus:pattern:801.1"])
+    ] == [
+        (0, "Terminal 4a avenida y 4a calle Z.9", "tubus:shape:801.0"),
+        (1, "Parque Los Pinos Z.7", "tubus:shape:801.1"),
+    ]
+    assert patterns["tubus:pattern:801.1"].attributes == {
+        "circuit": False,
         "sequence_source": "muniguate_rutero_tubus_801_v4",
-        "terminal_stop_id": "tubus:stop:parada-087",
+        "terminal_stop_id": terminal,
+        "variant_pattern_id": "tubus:pattern:801",
     }
     outside = {
         i.entity_id: i.evidence["motivo_revision"]
@@ -129,13 +148,20 @@ def test_patterns_without_rutero_follow_the_shape(layers: Path, tmp_path: Path) 
         i.entity_id for i in dataset.issues if i.issue_type == "secuencia_sin_rutero"
     }
     sequenced = {p.pattern_id for p in dataset.pattern_stops}
+    directions = {"tubus:pattern:801.0", "tubus:pattern:801.1"}
+    undivided = {
+        i.entity_id for i in dataset.issues if i.issue_type == "sentido_sin_dividir"
+    }
 
-    assert "tubus:pattern:801" not in without
-    assert without == sequenced - {"tubus:pattern:801"}
+    assert without == sequenced - directions
+    # Sin rutero no hay terminal: la variante no se divide en sentidos.
+    assert undivided == without
+    unknown = {p.direction_id for p in dataset.patterns if p.pattern_id in undivided}
+    assert unknown == {None}
     assert {
         p.sequence_quality
         for p in dataset.pattern_stops
-        if p.pattern_id != "tubus:pattern:801"
+        if p.pattern_id not in directions
     } == {Quality.PROBABLE}
 
 
