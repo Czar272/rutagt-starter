@@ -69,6 +69,13 @@ VALUES ('tubus:route:801', '{day_type}', true, true, true, true, true, true,
   'muniguate_tubus_stops_2025')
 """
 
+FARE_PRODUCT = (
+    "INSERT INTO transit.fare_product (fare_product_id, agency_id, name, amount, "
+    "payment_media, rider_category, quality, source_id) VALUES "
+    "('tubus:fare:general', 'tubus', 'Pasaje', 5, {media}, {category}, "
+    "'estimated', 'muniguate_tubus_stops_2025')"
+)
+
 INVALID_STATEMENTS = {
     "identificador sin formato": (
         "INSERT INTO transit.stop (stop_id, stop_name, location) VALUES "
@@ -175,6 +182,23 @@ INVALID_STATEMENTS = {
         "quality, source_id) VALUES ('tubus:route:801', 'daily', 68400, 19800, "
         "600, 1200, '2026-11-30', 'estimated', 'muniguate_tubus_stops_2025')"
     ),
+    "tarifa con un medio de pago desconocido": FARE_PRODUCT.format(
+        media="ARRAY['cheque']", category="'general'"
+    ),
+    "tarifa sin medios de pago": FARE_PRODUCT.format(
+        media="ARRAY[]::text[]", category="'general'"
+    ),
+    "tarifa con categoría desconocida": FARE_PRODUCT.format(
+        media="ARRAY['efectivo']", category="'vip'"
+    ),
+    "regla de tarifa repetida": ";".join(
+        (
+            FARE_PRODUCT.format(media="ARRAY['efectivo']", category="'general'"),
+            "INSERT INTO transit.fare_rule (fare_product_id, route_id) VALUES "
+            "('tubus:fare:general', 'tubus:route:801'), "
+            "('tubus:fare:general', 'tubus:route:801')",
+        )
+    ),
     "regla de calidad que asciende de nivel": (
         "UPDATE provenance.quality_rule SET degrades_to = 'official' "
         "WHERE quality = 'verified'"
@@ -261,7 +285,7 @@ def test_audit_columns_and_updated_at_triggers(migrated: Engine) -> None:
 
     # 23 tablas originales + data_issue (D22), feed_version (D17), quality_rule,
     # entity_source_record (ADR-0035), service_window (ADR-0038) y
-    # headway_band (ADR-0039).
+    # headway_band (ADR-0039); 0007 solo cambia las tarifas (ADR-0040).
     assert len(tables) == 29
     assert created == tables
     assert tables - updated == APPEND_ONLY_TABLES
@@ -523,3 +547,31 @@ def test_downgrading_removes_assumptions_and_their_source_kind(
     assert sources == [("muniguate_tubus_stops_2025",)]
     assert "project_assumption" not in kinds
     assert table is None
+
+
+def test_downgrading_fares_keeps_the_payment_media_as_text(
+    temporary_database: TemporaryDatabase, alembic: Alembic
+) -> None:
+    with temporary_database() as engine:
+        alembic("head")
+        with engine.begin() as conn:
+            rows(conn, VALID_NETWORK)
+            rows(
+                conn,
+                FARE_PRODUCT.format(
+                    media="ARRAY['tarjeta_ciudadana', 'tarjeta_bancaria']",
+                    category="'general'",
+                ),
+            )
+        alembic("0006", downgrade=True)
+        with engine.connect() as conn:
+            media = rows(conn, "SELECT payment_media FROM transit.fare_product")
+            columns = rows(
+                conn,
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'fare_product' AND column_name LIKE 'quality%'",
+            )
+        alembic("head")
+
+    assert media == [("tarjeta_ciudadana,tarjeta_bancaria",)]
+    assert columns == []
