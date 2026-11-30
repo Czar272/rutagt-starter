@@ -64,6 +64,7 @@ El proceso está definido en [ADR-0001](0001-registrar-decisiones-de-arquitectur
 | [0037](0037-sentidos-de-las-variantes-en-la-terminal.md)              | Separar cada variante en sus sentidos en la parada terminal del rutero y no deducir el sentido sin ella            | Aceptado                 | 2026-11-30 | RGT-44                 |
 | [0038](0038-ventanas-de-servicio-por-ruta.md)                         | Guardar ventanas de servicio por ruta y tipo de día, con un supuesto declarado mientras falta el horario oficial   | Aceptado                 | 2026-11-30 | RGT-45                 |
 | [0039](0039-intervalos-como-rangos-por-franja.md)                     | Guardar los intervalos entre buses como rangos por franja, con un supuesto declarado mientras faltan los oficiales | Aceptado                 | 2026-11-30 | RGT-46                 |
+| [0040](0040-tarifas-por-ruta-con-calidad-y-medios-de-pago.md)         | Cargar las tarifas por ruta con calidad y medios de pago, con un supuesto declarado mientras faltan las oficiales  | Aceptado                 | 2026-11-30 | RGT-47                 |
 
 ## Decisiones pendientes
 
