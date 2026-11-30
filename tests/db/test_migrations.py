@@ -76,6 +76,12 @@ FARE_PRODUCT = (
     "'estimated', 'muniguate_tubus_stops_2025')"
 )
 
+TRANSFER = (
+    "INSERT INTO transit.transfer (from_stop_id, to_stop_id, "
+    "min_transfer_seconds, max_transfer_seconds, distance_method, quality) "
+    "VALUES ('tubus:stop:801-094', {target}, {times}, {method}, 'estimated')"
+)
+
 INVALID_STATEMENTS = {
     "identificador sin formato": (
         "INSERT INTO transit.stop (stop_id, stop_name, location) VALUES "
@@ -199,6 +205,15 @@ INVALID_STATEMENTS = {
             "('tubus:fare:general', 'tubus:route:801')",
         )
     ),
+    "transbordo con máximo menor que el mínimo": TRANSFER.format(
+        target="'tubus:stop:801-095'", times="300, 60", method="'straight_line'"
+    ),
+    "transbordo a la misma parada": TRANSFER.format(
+        target="'tubus:stop:801-094'", times="60, 300", method="'straight_line'"
+    ),
+    "transbordo con método de distancia desconocido": TRANSFER.format(
+        target="'tubus:stop:801-095'", times="60, 300", method="'a_ojo'"
+    ),
     "regla de calidad que asciende de nivel": (
         "UPDATE provenance.quality_rule SET degrades_to = 'official' "
         "WHERE quality = 'verified'"
@@ -285,7 +300,7 @@ def test_audit_columns_and_updated_at_triggers(migrated: Engine) -> None:
 
     # 23 tablas originales + data_issue (D22), feed_version (D17), quality_rule,
     # entity_source_record (ADR-0035), service_window (ADR-0038) y
-    # headway_band (ADR-0039); 0007 solo cambia las tarifas (ADR-0040).
+    # headway_band (ADR-0039); 0007 y 0008 solo cambian tarifas y transbordos.
     assert len(tables) == 29
     assert created == tables
     assert tables - updated == APPEND_ONLY_TABLES
