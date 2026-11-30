@@ -60,6 +60,15 @@ INSERT INTO transit.stop_time (trip_id, stop_id, stop_sequence, arrival_seconds,
 VALUES ('tubus:trip:801-0-0600', 'tubus:stop:801-094', 1, 21600, 21620);
 """
 
+SERVICE_WINDOW = """
+INSERT INTO transit.service_window (route_id, day_type, monday, tuesday,
+  wednesday, thursday, friday, saturday, sunday, holidays, start_seconds,
+  end_seconds, valid_from, quality, source_id)
+VALUES ('tubus:route:801', '{day_type}', true, true, true, true, true, true,
+  {sunday}, false, {start}, {end}, '2026-11-30', 'estimated',
+  'muniguate_tubus_stops_2025')
+"""
+
 INVALID_STATEMENTS = {
     "identificador sin formato": (
         "INSERT INTO transit.stop (stop_id, stop_name, location) VALUES "
@@ -142,6 +151,17 @@ INVALID_STATEMENTS = {
         "INSERT INTO provenance.entity_source_record (entity_type, entity_id, "
         "source_record_id) SELECT 'trip', 'x', max(source_record_id) "
         "FROM provenance.source_record"
+    ),
+    "ventana que termina antes de empezar": SERVICE_WINDOW.format(
+        day_type="daily", sunday="true", start=68400, end=19800
+    ),
+    "ventana sin días": SERVICE_WINDOW.format(
+        day_type="daily", sunday="false", start=19800, end=68400
+    ).replace(
+        "true, true, true, true, true, true", "false, false, false, false, false, false"
+    ),
+    "ventana con tipo de día sin formato": SERVICE_WINDOW.format(
+        day_type="Lunes a viernes", sunday="false", start=19800, end=68400
     ),
     "regla de calidad que asciende de nivel": (
         "UPDATE provenance.quality_rule SET degrades_to = 'official' "
@@ -227,9 +247,9 @@ def test_audit_columns_and_updated_at_triggers(migrated: Engine) -> None:
             """,
         )
 
-    # 23 tablas originales + data_issue (D22), feed_version (D17), quality_rule
-    # y entity_source_record (ADR-0035).
-    assert len(tables) == 27
+    # 23 tablas originales + data_issue (D22), feed_version (D17), quality_rule,
+    # entity_source_record (ADR-0035) y service_window (ADR-0038).
+    assert len(tables) == 28
     assert created == tables
     assert tables - updated == APPEND_ONLY_TABLES
     assert triggered == updated
@@ -423,3 +443,70 @@ def test_downgrading_the_scale_maps_new_levels_to_old_ones(
         ("tubus:stop:801-094", "probable"),
         ("tubus:stop:801-095", "unverified"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Ventanas de servicio (ADR-0038)
+# ---------------------------------------------------------------------------
+
+
+def test_service_windows_accept_assumptions_and_hours_past_midnight(
+    migrated: Engine,
+) -> None:
+    with migrated.begin() as conn:
+        rows(conn, VALID_NETWORK)
+        rows(
+            conn,
+            "INSERT INTO provenance.data_source (source_id, name, source_kind) "
+            "VALUES ('supuesto', 'Supuesto', 'project_assumption')",
+        )
+        rows(
+            conn,
+            SERVICE_WINDOW.format(
+                day_type="monday_saturday", sunday="false", start=19800, end=90000
+            ).replace("'muniguate_tubus_stops_2025'", "'supuesto'"),
+        )
+        found = rows(
+            conn,
+            "SELECT day_type, end_seconds, quality::text FROM transit.service_window",
+        )
+
+    assert found == [("monday_saturday", 90000, "estimated")]
+
+
+def test_downgrading_removes_assumptions_and_their_source_kind(
+    temporary_database: TemporaryDatabase, alembic: Alembic
+) -> None:
+    with temporary_database() as engine:
+        alembic("head")
+        with engine.begin() as conn:
+            rows(conn, VALID_NETWORK)
+            rows(
+                conn,
+                "INSERT INTO provenance.data_source (source_id, name, source_kind) "
+                "VALUES ('supuesto', 'Supuesto', 'project_assumption');"
+                "INSERT INTO provenance.data_issue (entity_type, entity_id, "
+                "issue_type, description, source_id) VALUES ('route', "
+                "'tubus:route:801', 'ventana_supuesta', 'd', 'supuesto')",
+            )
+            rows(
+                conn,
+                SERVICE_WINDOW.format(
+                    day_type="daily", sunday="true", start=19800, end=68400
+                ).replace("'muniguate_tubus_stops_2025'", "'supuesto'"),
+            )
+        alembic("0004", downgrade=True)
+        with engine.connect() as conn:
+            sources = rows(
+                conn, "SELECT source_id FROM provenance.data_source ORDER BY 1"
+            )
+            [(kinds,)] = rows(
+                conn, "SELECT enum_range(NULL::provenance.source_kind)::text[]"
+            )
+            [(table,)] = rows(
+                conn, "SELECT to_regclass('transit.service_window')::text"
+            )
+
+    assert sources == [("muniguate_tubus_stops_2025",)]
+    assert "project_assumption" not in kinds
+    assert table is None
