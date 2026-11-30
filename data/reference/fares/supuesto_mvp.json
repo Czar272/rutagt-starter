@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "source_id": "rutagt_supuesto_tarifa_mvp",
+  "name": "Supuesto de tarifas del MVP según prensa (no oficial)",
+  "source_kind": "project_assumption",
+  "authority": null,
+  "source": {
+    "type": "project_assumption",
+    "ticket": "RGT-47",
+    "basis": "Montos y medios de pago que reportan la prensa y guías públicas (Transmetro Q1, TuBus Q5; Tarjeta Ciudadana o tarjeta bancaria sin contacto, sin efectivo). Ninguna fuente oficial estructurada publica tarifas.",
+    "evidence": [
+      "https://emisorasunidas.com/2022/06/01/precio-transmetro-seguira-1-quetzal-2022/",
+      "https://agn.gt/este-15-de-mayo-comienza-el-pago-con-la-tarjeta-ciudadana-en-el-transmetro/",
+      "https://www.mastercard.com/news/latin-america/es/sala-de-prensa/comunicados-de-prensa/pr-es/2021/septiembre/mastercard-y-la-municipalidad-de-guatemala-facilitan-los-pagos-con-tarjeta-en-el-transporte-publico",
+      "https://emisorasunidas.com/2023/09/07/transporte-buses-guatemala-tu-bus-tarifa/",
+      "https://lahora.gt/?p=948537"
+    ],
+    "purpose": "Que el MVP calcule el costo y el medio de pago de cada ruta mientras falta la tarifa oficial (RGT-49). Se reemplaza en cuanto haya una fuente oficial.",
+    "decided_by": "@Czar272"
+  },
+  "recorded_at": "2026-11-30",
+  "valid_from": "2026-11-30",
+  "valid_to": null,
+  "products": [
+    {
+      "product_code": "general",
+      "agency_id": "transmetro",
+      "name": "Pasaje Transmetro",
+      "amount": "1.00",
+      "payment_media": ["tarjeta_ciudadana", "tarjeta_bancaria"]
+    },
+    {
+      "product_code": "general",
+      "agency_id": "tubus",
+      "name": "Pasaje TuBus",
+      "amount": "5.00",
+      "payment_media": ["tarjeta_ciudadana", "tarjeta_bancaria"]
+    }
+  ],
+  "rules": [
+    { "agency_id": "transmetro", "product_code": "general", "route_code": "*" },
+    { "agency_id": "tubus", "product_code": "general", "route_code": "*" }
+  ]
+}
