@@ -18,6 +18,7 @@ from rutagt.pipeline.canonical.runner import (
     load_fare_sources,
     load_headway_sources,
     load_ruteros,
+    load_transfer_sources,
     load_window_sources,
     read_batch,
     read_dataset,
@@ -36,6 +37,7 @@ RUTEROS = PROJECT_ROOT / "data" / "reference" / "ruteros"
 SERVICE_WINDOWS = PROJECT_ROOT / "data" / "reference" / "service_windows"
 FREQUENCIES = PROJECT_ROOT / "data" / "reference" / "frequencies"
 FARES = PROJECT_ROOT / "data" / "reference" / "fares"
+TRANSFERS = PROJECT_ROOT / "data" / "reference" / "transfers"
 
 
 @pytest.fixture(scope="module")
@@ -60,6 +62,7 @@ def build(layers: Path, normalized: Path) -> CanonicalDataset:
         load_window_sources(SERVICE_WINDOWS),
         load_headway_sources(FREQUENCIES),
         load_fare_sources(FARES),
+        load_transfer_sources(TRANSFERS),
     )
 
 
@@ -217,6 +220,34 @@ def test_every_route_quotes_a_cost_and_payment_media(
     assert "sin_tarifa" not in issues
 
 
+def test_route_801_transfers_start_at_its_rutero_stops(
+    layers: Path, tmp_path: Path
+) -> None:
+    dataset = build(layers, tmp_path)
+    rutero = read_json(RUTEROS / "tubus_801.json")
+    layer_id = {
+        stop["stop_code"]: stop["layer_external_id"] for stop in rutero["stops"]
+    }
+    stop_of = {
+        record.external_id: stop.stop_id
+        for stop in dataset.stops
+        for record in stop.records
+        if record.source_id.startswith("muniguate_tubus")
+    }
+    [source] = [
+        s
+        for s in load_transfer_sources(TRANSFERS)
+        if s.source_id == "muniguate_rutero_801_transbordos"
+    ]
+
+    # Cada caminata del rutero sale de la parada que el rutero numera (ADR-0041):
+    # la numeración de la capa está corrida y no sirve para ubicarlas.
+    for entry in source.transfers:
+        code = entry.label[1:4]
+        assert stop_of[layer_id[code]] == entry.from_stop_id, entry.label
+    assert len(source.transfers) == 12
+
+
 def test_routes_have_headways_as_ranges_within_their_windows(
     layers: Path, tmp_path: Path
 ) -> None:
@@ -363,6 +394,8 @@ def test_rejects_invalid_or_duplicated_window_sources(tmp_path: Path) -> None:
         load_headway_sources(tmp_path)
     with pytest.raises(ConfigurationError, match="Tarifas inválidos"):
         load_fare_sources(tmp_path)
+    with pytest.raises(ConfigurationError, match="Transbordos inválidos"):
+        load_transfer_sources(tmp_path)
 
 
 def test_rejects_invalid_agencies(tmp_path: Path) -> None:

@@ -377,6 +377,67 @@ class FareSource(ReferenceSource):
         return self
 
 
+class TransferEntry(CanonicalModel):
+    """Transbordo a pie transcrito entre dos paradas canónicas (ADR-0041).
+
+    El tiempo es un rango en minutos: «± 5 a 7 min» da 5 y 7, y «± 4 min»
+    da 4 y 4. `label` conserva el texto de la fuente.
+    """
+
+    from_stop_id: StopId
+    to_stop_id: StopId
+    min_minutes: Annotated[int, Field(ge=0)]
+    max_minutes: Annotated[int, Field(ge=0)]
+    label: NonEmpty
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "TransferEntry":
+        if self.from_stop_id == self.to_stop_id:
+            raise ValueError("Un transbordo une dos paradas distintas")
+        if self.max_minutes < self.min_minutes:
+            raise ValueError("El tiempo máximo no puede ser menor que el mínimo")
+        return self
+
+
+class ProximityRule(CanonicalModel):
+    """Supuesto: transbordo a pie entre paradas cercanas en línea recta.
+
+    El tiempo va de la distancia a `fast_speed_mps` hasta la distancia por
+    `detour_factor` a `slow_speed_mps`.
+    """
+
+    radius_m: Annotated[float, Field(gt=0)]
+    fast_speed_mps: Annotated[float, Field(gt=0)]
+    slow_speed_mps: Annotated[float, Field(gt=0)]
+    detour_factor: Annotated[float, Field(ge=1)]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ProximityRule":
+        if self.slow_speed_mps > self.fast_speed_mps:
+            raise ValueError("La velocidad lenta no puede superar a la rápida")
+        return self
+
+
+class TransferSource(ReferenceSource):
+    """Archivo de `data/reference/transfers/`: transbordos de una fuente.
+
+    Trae transbordos explícitos (`transfers`), una regla de cercanía
+    (`proximity`) o ambos.
+    """
+
+    transfers: tuple[TransferEntry, ...] = ()
+    proximity: ProximityRule | None = None
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> "TransferSource":
+        if not self.transfers and self.proximity is None:
+            raise ValueError("El archivo necesita transfers o proximity")
+        pairs = {(t.from_stop_id, t.to_stop_id) for t in self.transfers}
+        if len(pairs) != len(self.transfers):
+            raise ValueError("Hay transbordos repetidos en el archivo")
+        return self
+
+
 class ServiceWindow(CanonicalModel):
     """Inicio y fin de operación de una ruta en un día (`transit.service_window`)."""
 
@@ -453,6 +514,30 @@ class FareRule(CanonicalModel):
     route_id: RouteId
 
 
+class Transfer(CanonicalModel):
+    """Transbordo a pie de una parada a otra (`transit.transfer`).
+
+    El tiempo es un rango (ADR-0024); la distancia es en línea recta hasta
+    tener la red peatonal (`distance_method`).
+    """
+
+    from_stop_id: StopId
+    to_stop_id: StopId
+    min_transfer_seconds: Annotated[int, Field(ge=0)]
+    max_transfer_seconds: int
+    walking_distance_m: Annotated[float, Field(ge=0)]
+    distance_method: Literal["straight_line", "network"]
+    quality: Quality
+    source_id: SourceId
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "Transfer":
+        if self.max_transfer_seconds < self.min_transfer_seconds:
+            raise ValueError("El tiempo máximo no puede ser menor que el mínimo")
+        return self
+
+
 class CanonicalDataset(CanonicalModel):
     """Red canónica de un snapshot: lo que el cargador escribe en PostGIS."""
 
@@ -469,6 +554,7 @@ class CanonicalDataset(CanonicalModel):
     headway_bands: tuple[HeadwayBand, ...] = ()
     fare_products: tuple[FareProduct, ...] = ()
     fare_rules: tuple[FareRule, ...] = ()
+    transfers: tuple[Transfer, ...] = ()
     issues: tuple[DataIssue, ...]
 
     @property
