@@ -183,7 +183,7 @@ uv run rutagt-profile
 # Traducir el snapshot vigente a staging con los adaptadores registrados y validar la geometría (ADR-0033, ADR-0034)
 uv run rutagt-normalize
 
-# Combinar staging en la red canónica: estaciones, andenes, identificadores, secuencias, sentidos y ventanas de servicio (ADR-0035 a ADR-0038)
+# Combinar staging en la red canónica: estaciones, andenes, identificadores, secuencias, sentidos, ventanas de servicio e intervalos (ADR-0035 a ADR-0039)
 uv run rutagt-canonical
 
 # Cargar la red canónica en PostGIS de forma idempotente (requiere `alembic upgrade head`)
