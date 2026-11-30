@@ -252,6 +252,34 @@ SERVICE_WINDOW = _Table(
     },
 )
 
+HEADWAY_BAND = _Table(
+    "transit.headway_band",
+    ("route_id", "day_type", "start_seconds"),
+    {
+        **_plain(
+            "route_id",
+            "day_type",
+            "start_seconds",
+            "end_seconds",
+            "min_headway_seconds",
+            "max_headway_seconds",
+        ),
+        "valid_from": "CAST(:valid_from AS date)",
+        "valid_to": "CAST(:valid_to AS date)",
+        "quality": "CAST(:quality AS transit.observation_quality)",
+        "source_id": ":source_id",
+    },
+    on_change={
+        "quality_assessed_at": (
+            "CASE WHEN (t.end_seconds, t.min_headway_seconds, "
+            "t.max_headway_seconds, t.quality) IS DISTINCT FROM "
+            "(EXCLUDED.end_seconds, EXCLUDED.min_headway_seconds, "
+            "EXCLUDED.max_headway_seconds, EXCLUDED.quality) "
+            "THEN now() ELSE t.quality_assessed_at END"
+        )
+    },
+)
+
 RETIRABLE = {
     "transit.route": "route_id",
     "transit.route_pattern": "pattern_id",
@@ -338,6 +366,25 @@ def _trim_windows(
     counts = summary.table("transit.service_window")
     for route_id, day_types in kept.items():
         result = conn.execute(sql, {"route_id": route_id, "day_types": day_types})
+        counts.retired += result.rowcount
+
+
+def _trim_bands(
+    conn: Connection, dataset: CanonicalDataset, summary: LoadSummary
+) -> None:
+    """Quita las franjas que una ruta del dataset ya no tiene, como las ventanas."""
+    kept: dict[str, list[str]] = {route.route_id: [] for route in dataset.routes}
+    for band in dataset.headway_bands:
+        kept.setdefault(band.route_id, []).append(
+            f"{band.day_type}@{band.start_seconds}"
+        )
+    sql = text(
+        "DELETE FROM transit.headway_band WHERE route_id = :route_id "
+        "AND NOT (day_type || '@' || start_seconds = ANY(:bands))"
+    )
+    counts = summary.table("transit.headway_band")
+    for route_id, bands in kept.items():
+        result = conn.execute(sql, {"route_id": route_id, "bands": bands})
         counts.retired += result.rowcount
 
 
@@ -568,6 +615,13 @@ def load_dataset(
         summary,
     )
     _trim_windows(conn, dataset, summary)
+    _upsert(
+        conn,
+        HEADWAY_BAND,
+        ({**b.model_dump(), "quality": str(b.quality)} for b in dataset.headway_bands),
+        summary,
+    )
+    _trim_bands(conn, dataset, summary)
 
     for entity_type, entities in (
         ("shape", [(s.shape_id, s.records) for s in dataset.shapes]),
