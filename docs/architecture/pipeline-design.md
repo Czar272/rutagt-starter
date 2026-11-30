@@ -59,7 +59,7 @@ src/rutagt/
 │   │   ├── builder.py          # constructor canónico: estaciones, andenes, rutas, trazados
 │   │   ├── sequences.py        # secuencia de paradas: rutero oficial o trazado (ADR-0036)
 │   │   ├── directions.py       # sentidos de cada variante en la terminal del rutero (ADR-0037)
-│   │   ├── service.py          # ventanas de servicio por ruta y tipo de día (ADR-0038)
+│   │   ├── service.py          # ventanas de servicio e intervalos por franja (ADR-0038, ADR-0039)
 │   │   ├── runner.py           # lectura verificada de staging y escritura de normalized
 │   │   └── cli.py              # punto de entrada `rutagt-canonical`
 │   └── exporters/              # Sprint 8 (GTFS)
