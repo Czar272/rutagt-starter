@@ -312,8 +312,8 @@ def test_builder_rejects_contradictory_windows() -> None:
 
 
 def test_window_sources_become_data_sources() -> None:
-    assumption = builder.window_source(windows_file(entry()))
-    official = builder.window_source(
+    assumption = builder.reference_source(windows_file(entry()))
+    official = builder.reference_source(
         windows_file(
             entry(),
             kind="official_request",

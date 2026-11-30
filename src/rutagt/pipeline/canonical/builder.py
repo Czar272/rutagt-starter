@@ -23,6 +23,10 @@ Función pura: recibe los lotes ya leídos y la configuración, y devuelve un
 - **Ventanas de servicio** (ADR-0038): cada ruta toma las de su fuente de mayor
   calidad (rutero o archivo de referencia oficial, y si no, el supuesto del
   MVP con `ventana_supuesta`); sin ninguna queda `sin_ventana_servicio`.
+- **Intervalos** (ADR-0039): franjas con un rango de intervalo entre buses,
+  con las mismas reglas de calidad (`frecuencia_supuesta`, `sin_frecuencia`);
+  una franja fuera de la ventana de servicio queda con
+  `frecuencia_fuera_de_ventana`.
 
 No fusiona paradas distintas por cercanía ni resuelve duplicados posibles
 (`numero_repetido`, `sentido_duplicado`): quedan como incidencias abiertas
@@ -52,10 +56,13 @@ from rutagt.pipeline.canonical.models import (
     CanonicalDataset,
     DataIssue,
     DataSource,
+    HeadwayBand,
+    HeadwaySource,
     Pattern,
     PatternStop,
     Quality,
     RecordRef,
+    ReferenceSource,
     Route,
     Rutero,
     ServiceWindow,
@@ -71,9 +78,12 @@ from rutagt.pipeline.canonical.sequences import (
     sequence_without_rutero,
 )
 from rutagt.pipeline.canonical.service import (
+    best_bands,
     best_windows,
+    reference_headways,
     reference_windows,
     rutero_windows,
+    within_window,
 )
 from rutagt.pipeline.normalizers.common import haversine_m
 from rutagt.pipeline.normalizers.models import (
@@ -788,9 +798,7 @@ def service_windows(
 ) -> list[ServiceWindow]:
     """Ventanas de cada ruta, de su fuente de mayor calidad."""
     route_of = {pattern.pattern_id: pattern.route_id for pattern in patterns}
-    routes_by_agency: dict[str, list[str]] = defaultdict(list)
-    for route in routes:
-        routes_by_agency[route.agency_id].append(route.official_code)
+    routes_by_agency = _routes_by_agency(routes)
 
     candidates: list[ServiceWindow] = []
     try:
@@ -851,8 +859,110 @@ def service_windows(
     return chosen
 
 
-def window_source(source: ServiceWindowSource) -> DataSource:
-    """Fila de `provenance.data_source` de un archivo de ventanas de servicio."""
+def _routes_by_agency(routes: Sequence[Route]) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = defaultdict(list)
+    for route in routes:
+        found[route.agency_id].append(route.official_code)
+    return found
+
+
+def headway_bands(
+    routes: Sequence[Route],
+    windows: Sequence[ServiceWindow],
+    headway_sources: Sequence[HeadwaySource],
+    issues: _Issues,
+) -> list[HeadwayBand]:
+    """Franjas de intervalo de cada ruta, de su fuente de mayor calidad."""
+    window_of: dict[tuple[str, str], ServiceWindow] = {
+        (w.route_id, w.day_type): w for w in windows
+    }
+    candidates: list[HeadwayBand] = []
+    try:
+        for source in headway_sources:
+            found, unknown, unplaced = reference_headways(
+                source, _routes_by_agency(routes), window_of
+            )
+            candidates += found
+            for entry in unknown:
+                issues.add(
+                    source_id=source.source_id,
+                    entity_type="data_source",
+                    entity_id=source.source_id,
+                    issue_type="frecuencia_sin_ruta",
+                    description=(
+                        f"El intervalo es de la ruta {entry.route_code} de "
+                        f"{entry.agency_id}, que no está en el dataset"
+                    ),
+                    severity=Severity.WARNING,
+                    evidence={"agency_id": entry.agency_id, "route": entry.route_code},
+                )
+            for route_id, entry in unplaced:
+                issues.add(
+                    source_id=source.source_id,
+                    entity_type="route",
+                    entity_id=route_id,
+                    issue_type="frecuencia_sin_ventana",
+                    description=(
+                        f"El intervalo de {route_id} en {entry.day_type} no tiene "
+                        "horas y la ruta no tiene ventana de servicio ese día"
+                    ),
+                    severity=Severity.WARNING,
+                    evidence={"tipo_de_dia": entry.day_type},
+                )
+        chosen = best_bands(candidates)
+    except ValueError as exc:
+        raise ConfigurationError(f"Intervalos inválidos: {exc}") from exc
+
+    by_route: dict[str, list[HeadwayBand]] = defaultdict(list)
+    for band in chosen:
+        by_route[band.route_id].append(band)
+        if not within_window(band, window_of.get((band.route_id, band.day_type))):
+            issues.add(
+                source_id=band.source_id,
+                entity_type="route",
+                entity_id=band.route_id,
+                issue_type="frecuencia_fuera_de_ventana",
+                description=(
+                    f"La franja de {band.route_id} en {band.day_type} no cae "
+                    "dentro de su ventana de servicio"
+                ),
+                severity=Severity.WARNING,
+                evidence={
+                    "tipo_de_dia": band.day_type,
+                    "inicio": band.start_seconds,
+                    "fin": band.end_seconds,
+                },
+            )
+    for route in routes:
+        bands = by_route.get(route.route_id)
+        if not bands:
+            issues.add(
+                source_id=route.source_id,
+                entity_type="route",
+                entity_id=route.route_id,
+                issue_type="sin_frecuencia",
+                description=f"No hay intervalo entre buses para {route.route_id}",
+                severity=Severity.WARNING,
+                evidence={},
+            )
+        elif bands[0].quality == Quality.ESTIMATED:
+            issues.add(
+                source_id=bands[0].source_id,
+                entity_type="route",
+                entity_id=route.route_id,
+                issue_type="frecuencia_supuesta",
+                description=(
+                    f"El intervalo de {route.route_id} es un supuesto del MVP; "
+                    "falta la fuente oficial"
+                ),
+                severity=Severity.WARNING,
+                evidence={"tipos_de_dia": sorted({b.day_type for b in bands})},
+            )
+    return chosen
+
+
+def reference_source(source: ReferenceSource) -> DataSource:
+    """Fila de `provenance.data_source` de un archivo de datos operativos."""
     document = source.source
     return DataSource(
         source_id=source.source_id,
@@ -962,6 +1072,7 @@ def build_dataset(
     raw_provenance: Mapping[str, Mapping[str, Any]],
     ruteros: Sequence[Rutero] = (),
     window_sources: Sequence[ServiceWindowSource] = (),
+    headway_sources: Sequence[HeadwaySource] = (),
 ) -> CanonicalDataset:
     """Combina los lotes de un snapshot en la red canónica.
 
@@ -969,7 +1080,9 @@ def build_dataset(
     todas deben tener lote en `batches`, sin problemas de severidad `error`.
     `ruteros` son los ruteros oficiales transcritos que fijan la secuencia de
     su variante (ADR-0036). `window_sources` son los archivos de ventanas de
-    servicio de `data/reference/service_windows/` (ADR-0038).
+    servicio de `data/reference/service_windows/` (ADR-0038) y
+    `headway_sources`, los de intervalos de `data/reference/frequencies/`
+    (ADR-0039).
     """
     known_agencies = {agency.agency_id for agency in agencies}
     by_id = {source["id"]: source for source in sources}
@@ -1028,6 +1141,7 @@ def build_dataset(
     sequenced = sequence_patterns(patterns, shapes, stops, ruteros, issues)
     directed = split_directions(sequenced, shapes, ruteros, issues)
     windows = service_windows(routes, patterns, ruteros, window_sources, issues)
+    bands = headway_bands(routes, windows, headway_sources, issues)
 
     used_agencies = {source["agency"] for source in sources}
     return CanonicalDataset(
@@ -1040,7 +1154,8 @@ def build_dataset(
                         for source in sources
                     ),
                     *(rutero_source(rutero) for rutero in ruteros),
-                    *(window_source(source) for source in window_sources),
+                    *(reference_source(source) for source in window_sources),
+                    *(reference_source(source) for source in headway_sources),
                 ],
                 key=lambda s: s.source_id,
             )
@@ -1057,5 +1172,6 @@ def build_dataset(
         stops=tuple(sequenced.stops),
         pattern_stops=tuple(directed.pattern_stops),
         service_windows=tuple(windows),
+        headway_bands=tuple(bands),
         issues=tuple(issues.items),
     )

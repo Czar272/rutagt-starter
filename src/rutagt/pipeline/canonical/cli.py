@@ -20,6 +20,7 @@ from rutagt.pipeline.canonical.runner import (
     canonical_sources,
     counts,
     load_agencies,
+    load_headway_sources,
     load_ruteros,
     load_window_sources,
 )
@@ -34,6 +35,7 @@ EXIT_CONFIGURATION_ERROR = 2
 AGENCIES_CONFIG = PROJECT_ROOT / "config" / "agencies.json"
 RUTEROS_DIR = PROJECT_ROOT / "data" / "reference" / "ruteros"
 SERVICE_WINDOWS_DIR = PROJECT_ROOT / "data" / "reference" / "service_windows"
+FREQUENCIES_DIR = PROJECT_ROOT / "data" / "reference" / "frequencies"
 
 
 def build_parser(settings: Settings) -> argparse.ArgumentParser:
@@ -54,6 +56,12 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         type=Path,
         default=SERVICE_WINDOWS_DIR,
         help="Directorio de ventanas de servicio transcritas o supuestas (ADR-0038)",
+    )
+    parser.add_argument(
+        "--frequencies",
+        type=Path,
+        default=FREQUENCIES_DIR,
+        help="Directorio de intervalos entre buses transcritos o supuestos (ADR-0039)",
     )
     parser.add_argument(
         "--raw", type=Path, default=settings.data_dir, help="Raíz de los snapshots"
@@ -87,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         agencies = load_agencies(args.agencies)
         ruteros = load_ruteros(args.ruteros)
         window_sources = load_window_sources(args.service_windows)
+        headway_sources = load_headway_sources(args.frequencies)
         normalized_root = args.normalized or args.raw.parent / "normalized"
         with log_context(snapshot_id=snapshot.name):
             dataset = build_snapshot(
@@ -97,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                 normalized_root,
                 ruteros,
                 window_sources,
+                headway_sources,
             )
     except ConfigurationError as exc:
         logger.error("%s", exc)

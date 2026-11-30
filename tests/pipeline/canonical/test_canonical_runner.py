@@ -15,6 +15,7 @@ from rutagt.pipeline.canonical.runner import (
     build_snapshot,
     canonical_sources,
     load_agencies,
+    load_headway_sources,
     load_ruteros,
     load_window_sources,
     read_batch,
@@ -32,6 +33,7 @@ CONFIG = PROJECT_ROOT / "config" / "sources.json"
 AGENCIES = PROJECT_ROOT / "config" / "agencies.json"
 RUTEROS = PROJECT_ROOT / "data" / "reference" / "ruteros"
 SERVICE_WINDOWS = PROJECT_ROOT / "data" / "reference" / "service_windows"
+FREQUENCIES = PROJECT_ROOT / "data" / "reference" / "frequencies"
 
 
 @pytest.fixture(scope="module")
@@ -54,6 +56,7 @@ def build(layers: Path, normalized: Path) -> CanonicalDataset:
         normalized,
         load_ruteros(RUTEROS),
         load_window_sources(SERVICE_WINDOWS),
+        load_headway_sources(FREQUENCIES),
     )
 
 
@@ -186,6 +189,31 @@ def test_routes_have_official_or_assumed_service_windows(
     assert "rutagt_supuesto_horario_mvp" in dataset.source_ids
 
 
+def test_routes_have_headways_as_ranges_within_their_windows(
+    layers: Path, tmp_path: Path
+) -> None:
+    dataset = build(layers, tmp_path)
+    issues = {i.issue_type for i in dataset.issues}
+
+    # Sin frecuencias publicadas, todas usan el supuesto del MVP (ADR-0039).
+    assert {b.route_id for b in dataset.headway_bands} == {
+        r.route_id for r in dataset.routes
+    }
+    assert {
+        (b.quality, b.min_headway_seconds, b.max_headway_seconds)
+        for b in dataset.headway_bands
+    } == {(Quality.ESTIMATED, 600, 1200)}
+    assert {
+        (b.route_id, b.day_type, b.start_seconds, b.end_seconds)
+        for b in dataset.headway_bands
+    } == {
+        (w.route_id, w.day_type, w.start_seconds, w.end_seconds)
+        for w in dataset.service_windows
+    }
+    assert "frecuencia_supuesta" in issues
+    assert "frecuencia_fuera_de_ventana" not in issues
+
+
 def test_writes_a_verifiable_dataset_with_provenance(
     layers: Path, tmp_path: Path
 ) -> None:
@@ -293,7 +321,7 @@ def test_rejects_invalid_ruteros(tmp_path: Path) -> None:
 
 def test_rejects_invalid_or_duplicated_window_sources(tmp_path: Path) -> None:
     (tmp_path / "x.json").write_text('{"schema_version": 2}', "utf-8")
-    with pytest.raises(ConfigurationError, match="Ventanas inválidas"):
+    with pytest.raises(ConfigurationError, match="Horarios inválidos"):
         load_window_sources(tmp_path)
 
     body = (SERVICE_WINDOWS / "supuesto_mvp.json").read_bytes()
@@ -301,6 +329,10 @@ def test_rejects_invalid_or_duplicated_window_sources(tmp_path: Path) -> None:
     (tmp_path / "y.json").write_bytes(body)
     with pytest.raises(ConfigurationError, match="duplicadas"):
         load_window_sources(tmp_path)
+
+    (tmp_path / "y.json").unlink()
+    with pytest.raises(ConfigurationError, match="Intervalos inválidos"):
+        load_headway_sources(tmp_path)
 
 
 def test_rejects_invalid_agencies(tmp_path: Path) -> None:
