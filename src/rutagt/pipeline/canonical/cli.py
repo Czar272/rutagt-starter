@@ -23,6 +23,7 @@ from rutagt.pipeline.canonical.runner import (
     load_fare_sources,
     load_headway_sources,
     load_ruteros,
+    load_transfer_sources,
     load_window_sources,
 )
 from rutagt.pipeline.sources import load_sources
@@ -38,6 +39,7 @@ RUTEROS_DIR = PROJECT_ROOT / "data" / "reference" / "ruteros"
 SERVICE_WINDOWS_DIR = PROJECT_ROOT / "data" / "reference" / "service_windows"
 FREQUENCIES_DIR = PROJECT_ROOT / "data" / "reference" / "frequencies"
 FARES_DIR = PROJECT_ROOT / "data" / "reference" / "fares"
+TRANSFERS_DIR = PROJECT_ROOT / "data" / "reference" / "transfers"
 
 
 def build_parser(settings: Settings) -> argparse.ArgumentParser:
@@ -70,6 +72,12 @@ def build_parser(settings: Settings) -> argparse.ArgumentParser:
         type=Path,
         default=FARES_DIR,
         help="Directorio de tarifas transcritas o supuestas (ADR-0040)",
+    )
+    parser.add_argument(
+        "--transfers",
+        type=Path,
+        default=TRANSFERS_DIR,
+        help="Directorio de transbordos transcritos o supuestos (ADR-0041)",
     )
     parser.add_argument(
         "--raw", type=Path, default=settings.data_dir, help="Raíz de los snapshots"
@@ -105,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         window_sources = load_window_sources(args.service_windows)
         headway_sources = load_headway_sources(args.frequencies)
         fare_sources = load_fare_sources(args.fares)
+        transfer_sources = load_transfer_sources(args.transfers)
         normalized_root = args.normalized or args.raw.parent / "normalized"
         with log_context(snapshot_id=snapshot.name):
             dataset = build_snapshot(
@@ -117,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
                 window_sources,
                 headway_sources,
                 fare_sources,
+                transfer_sources,
             )
     except ConfigurationError as exc:
         logger.error("%s", exc)

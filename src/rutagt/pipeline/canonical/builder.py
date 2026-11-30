@@ -74,6 +74,8 @@ from rutagt.pipeline.canonical.models import (
     Shape,
     SourceRecord,
     Stop,
+    Transfer,
+    TransferSource,
 )
 from rutagt.pipeline.canonical.sequences import (
     SequenceResult,
@@ -88,6 +90,11 @@ from rutagt.pipeline.canonical.service import (
     reference_windows,
     rutero_windows,
     within_window,
+)
+from rutagt.pipeline.canonical.transfers import (
+    best_transfers,
+    proximity_transfers,
+    reference_transfers,
 )
 from rutagt.pipeline.normalizers.common import haversine_m
 from rutagt.pipeline.normalizers.models import (
@@ -1035,6 +1042,90 @@ def fares(
     return sorted(products.values(), key=lambda p: p.fare_product_id), rules
 
 
+def routes_of_stops(
+    stops: Sequence[Stop],
+    patterns: Sequence[Pattern],
+    pattern_stops: Sequence[PatternStop],
+) -> dict[str, frozenset[str]]:
+    """Rutas que atiende cada parada, por sus variantes y su secuencia."""
+    route_of = {p.pattern_id: p.route_id for p in patterns}
+    found: dict[str, set[str]] = defaultdict(set)
+    for stop in stops:
+        found[stop.stop_id].update(
+            route_of[p] for p in stop.pattern_ids if p in route_of
+        )
+    for item in pattern_stops:
+        if item.pattern_id in route_of:
+            found[item.stop_id].add(route_of[item.pattern_id])
+    return {stop_id: frozenset(routes) for stop_id, routes in found.items()}
+
+
+def transfers(
+    routes: Sequence[Route],
+    stops: Sequence[Stop],
+    routes_of: Mapping[str, frozenset[str]],
+    transfer_sources: Sequence[TransferSource],
+    issues: _Issues,
+) -> list[Transfer]:
+    """Transbordos a pie entre paradas, de la fuente de mayor calidad por par."""
+    physical = [s for s in stops if s.location_type == 0]
+    by_id = {s.stop_id: s for s in physical}
+    candidates: list[Transfer] = []
+    for source in transfer_sources:
+        found, unknown = reference_transfers(source, by_id)
+        candidates += found
+        candidates += proximity_transfers(source, physical, routes_of)
+        for entry in unknown:
+            issues.add(
+                source_id=source.source_id,
+                entity_type="data_source",
+                entity_id=source.source_id,
+                issue_type="transbordo_sin_parada",
+                description=(
+                    f"El transbordo {entry.from_stop_id} → {entry.to_stop_id} usa "
+                    "una parada física que no está en el dataset"
+                ),
+                severity=Severity.WARNING,
+                evidence={"desde": entry.from_stop_id, "hasta": entry.to_stop_id},
+            )
+    try:
+        chosen = best_transfers(candidates)
+    except ValueError as exc:
+        raise ConfigurationError(f"Transbordos inválidos: {exc}") from exc
+
+    qualities: dict[str, set[Quality]] = defaultdict(set)
+    for transfer in chosen:
+        for stop_id in (transfer.from_stop_id, transfer.to_stop_id):
+            for route_id in routes_of.get(stop_id, ()):
+                qualities[route_id].add(transfer.quality)
+    for route in routes:
+        found_levels = qualities.get(route.route_id)
+        if not found_levels:
+            issues.add(
+                source_id=route.source_id,
+                entity_type="route",
+                entity_id=route.route_id,
+                issue_type="sin_transbordo",
+                description=f"Ninguna parada de {route.route_id} tiene transbordos",
+                severity=Severity.WARNING,
+                evidence={},
+            )
+        elif found_levels == {Quality.ESTIMATED}:
+            issues.add(
+                source_id=route.source_id,
+                entity_type="route",
+                entity_id=route.route_id,
+                issue_type="transbordo_estimado",
+                description=(
+                    f"Los transbordos de {route.route_id} son supuestos por "
+                    "cercanía; falta una fuente oficial"
+                ),
+                severity=Severity.INFO,
+                evidence={},
+            )
+    return chosen
+
+
 def reference_source(source: ReferenceSource) -> DataSource:
     """Fila de `provenance.data_source` de un archivo de datos operativos."""
     document = source.source
@@ -1148,6 +1239,7 @@ def build_dataset(
     window_sources: Sequence[ServiceWindowSource] = (),
     headway_sources: Sequence[HeadwaySource] = (),
     fare_sources: Sequence[FareSource] = (),
+    transfer_sources: Sequence[TransferSource] = (),
 ) -> CanonicalDataset:
     """Combina los lotes de un snapshot en la red canónica.
 
@@ -1157,8 +1249,9 @@ def build_dataset(
     su variante (ADR-0036). `window_sources` son los archivos de ventanas de
     servicio de `data/reference/service_windows/` (ADR-0038) y
     `headway_sources`, los de intervalos de `data/reference/frequencies/`
-    (ADR-0039), y `fare_sources`, los de tarifas de `data/reference/fares/`
-    (ADR-0040).
+    (ADR-0039); `fare_sources`, los de tarifas de `data/reference/fares/`
+    (ADR-0040), y `transfer_sources`, los de transbordos de
+    `data/reference/transfers/` (ADR-0041).
     """
     known_agencies = {agency.agency_id for agency in agencies}
     by_id = {source["id"]: source for source in sources}
@@ -1219,6 +1312,17 @@ def build_dataset(
     windows = service_windows(routes, patterns, ruteros, window_sources, issues)
     bands = headway_bands(routes, windows, headway_sources, issues)
     fare_products, fare_rules = fares(routes, fare_sources, issues)
+    walks = transfers(
+        routes,
+        sequenced.stops,
+        routes_of_stops(
+            sequenced.stops,
+            [*patterns, *directed.patterns],
+            directed.pattern_stops,
+        ),
+        transfer_sources,
+        issues,
+    )
 
     used_agencies = {source["agency"] for source in sources}
     return CanonicalDataset(
@@ -1234,6 +1338,7 @@ def build_dataset(
                     *(reference_source(source) for source in window_sources),
                     *(reference_source(source) for source in headway_sources),
                     *(reference_source(source) for source in fare_sources),
+                    *(reference_source(source) for source in transfer_sources),
                 ],
                 key=lambda s: s.source_id,
             )
@@ -1253,5 +1358,6 @@ def build_dataset(
         headway_bands=tuple(bands),
         fare_products=tuple(fare_products),
         fare_rules=tuple(fare_rules),
+        transfers=tuple(walks),
         issues=tuple(issues.items),
     )
