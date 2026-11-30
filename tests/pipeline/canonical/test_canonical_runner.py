@@ -16,6 +16,7 @@ from rutagt.pipeline.canonical.runner import (
     canonical_sources,
     load_agencies,
     load_ruteros,
+    load_window_sources,
     read_batch,
     read_dataset,
 )
@@ -30,6 +31,7 @@ SNAPSHOT = "20261126T181403Z"
 CONFIG = PROJECT_ROOT / "config" / "sources.json"
 AGENCIES = PROJECT_ROOT / "config" / "agencies.json"
 RUTEROS = PROJECT_ROOT / "data" / "reference" / "ruteros"
+SERVICE_WINDOWS = PROJECT_ROOT / "data" / "reference" / "service_windows"
 
 
 @pytest.fixture(scope="module")
@@ -51,6 +53,7 @@ def build(layers: Path, normalized: Path) -> CanonicalDataset:
         layers / "staging",
         normalized,
         load_ruteros(RUTEROS),
+        load_window_sources(SERVICE_WINDOWS),
     )
 
 
@@ -165,6 +168,24 @@ def test_patterns_without_rutero_follow_the_shape(layers: Path, tmp_path: Path) 
     } == {Quality.PROBABLE}
 
 
+def test_routes_have_official_or_assumed_service_windows(
+    layers: Path, tmp_path: Path
+) -> None:
+    dataset = build(layers, tmp_path)
+    quality = {w.route_id: w.quality for w in dataset.service_windows}
+    assumed = {
+        i.entity_id for i in dataset.issues if i.issue_type == "ventana_supuesta"
+    }
+
+    # Todas las rutas tienen horario: la 801 el de su rutero y el resto, el
+    # supuesto del MVP marcado como tal (ADR-0038).
+    assert set(quality) == {route.route_id for route in dataset.routes}
+    assert quality.pop("tubus:route:801") == Quality.OFFICIAL
+    assert set(quality.values()) == {Quality.ESTIMATED}
+    assert assumed == set(quality)
+    assert "rutagt_supuesto_horario_mvp" in dataset.source_ids
+
+
 def test_writes_a_verifiable_dataset_with_provenance(
     layers: Path, tmp_path: Path
 ) -> None:
@@ -268,6 +289,18 @@ def test_rejects_invalid_ruteros(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigurationError, match="Rutero inválido"):
         load_ruteros(tmp_path)
+
+
+def test_rejects_invalid_or_duplicated_window_sources(tmp_path: Path) -> None:
+    (tmp_path / "x.json").write_text('{"schema_version": 2}', "utf-8")
+    with pytest.raises(ConfigurationError, match="Ventanas inválidas"):
+        load_window_sources(tmp_path)
+
+    body = (SERVICE_WINDOWS / "supuesto_mvp.json").read_bytes()
+    (tmp_path / "x.json").write_bytes(body)
+    (tmp_path / "y.json").write_bytes(body)
+    with pytest.raises(ConfigurationError, match="duplicadas"):
+        load_window_sources(tmp_path)
 
 
 def test_rejects_invalid_agencies(tmp_path: Path) -> None:

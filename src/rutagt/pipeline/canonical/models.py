@@ -9,7 +9,7 @@ los campos siguen las columnas del esquema canónico.
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from rutagt.core.snapshots import SNAPSHOT_ID_PATTERN
 
@@ -20,6 +20,19 @@ SourceId = Annotated[str, Field(pattern=r"^[a-z0-9]+(_[a-z0-9]+)*$")]
 AgencyId = Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")]
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 NonEmpty = Annotated[str, Field(min_length=1)]
+IsoDate = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+ServiceTime = Annotated[str, Field(pattern=r"^[0-4]\d:[0-5]\d$")]
+"""Hora «HH:MM» desde la medianoche del día de servicio; puede pasar de 24:00."""
+DayType = Literal[
+    "monday_friday",
+    "monday_saturday",
+    "saturday",
+    "sunday",
+    "sunday_holidays",
+    "holidays",
+    "daily",
+]
+"""Tipos de día de las ventanas de servicio (ADR-0038)."""
 
 ENTITY_ID = r"^[a-z0-9]+(-[a-z0-9]+)*:{kind}:[A-Za-z0-9][A-Za-z0-9._-]*$"
 """Mismo formato que `public.rutagt_is_entity_id` en la base."""
@@ -42,6 +55,7 @@ class Quality(StrEnum):
 
     OFFICIAL = "official"
     PROBABLE = "probable"
+    ESTIMATED = "estimated"
 
 
 class RecordRef(CanonicalModel):
@@ -220,6 +234,80 @@ class Rutero(CanonicalModel):
     excluded_layer_records: tuple[ExcludedRecord, ...] = ()
 
 
+class ServiceWindowEntry(CanonicalModel):
+    """Ventana transcrita: inicio y fin de operación de una ruta en un tipo de día.
+
+    `route_code` «*» aplica a todas las rutas de la agencia que no tienen una
+    ventana propia en el mismo archivo.
+    """
+
+    agency_id: AgencyId
+    route_code: NonEmpty
+    day_type: DayType
+    start: ServiceTime
+    end: ServiceTime
+
+
+class ServiceWindowSource(CanonicalModel):
+    """Archivo de `data/reference/service_windows/`: horarios de una fuente.
+
+    `source_kind` `project_assumption` declara un supuesto del proyecto (el
+    horario del MVP); su calidad es `estimated` y nunca `official`.
+    """
+
+    schema_version: Literal[1]
+    source_id: SourceId
+    name: NonEmpty
+    source_kind: Literal[
+        "official_open_data",
+        "official_request",
+        "operator_partnership",
+        "project_assumption",
+    ]
+    authority: str | None = None
+    source: dict[str, Any]
+    """Documento, URL y validación; `document_sha256` si hay un archivo oficial."""
+    recorded_at: IsoDate
+    """Fecha en que se transcribió o se declaró el supuesto."""
+    valid_from: IsoDate
+    valid_to: IsoDate | None = None
+    windows: Annotated[tuple[ServiceWindowEntry, ...], Field(min_length=1)]
+
+    @property
+    def quality(self) -> Quality:
+        """`estimated` para un supuesto; `official` para lo transcrito de la fuente."""
+        if self.source_kind == "project_assumption":
+            return Quality.ESTIMATED
+        return Quality.OFFICIAL
+
+
+class ServiceWindow(CanonicalModel):
+    """Inicio y fin de operación de una ruta en un día (`transit.service_window`)."""
+
+    route_id: RouteId
+    day_type: DayType
+    monday: bool
+    tuesday: bool
+    wednesday: bool
+    thursday: bool
+    friday: bool
+    saturday: bool
+    sunday: bool
+    holidays: bool
+    start_seconds: Annotated[int, Field(ge=0)]
+    end_seconds: int
+    valid_from: IsoDate
+    valid_to: IsoDate | None
+    quality: Quality
+    source_id: SourceId
+
+    @model_validator(mode="after")
+    def _ends_after_start(self) -> "ServiceWindow":
+        if self.end_seconds <= self.start_seconds:
+            raise ValueError("La ventana debe terminar después de empezar")
+        return self
+
+
 class CanonicalDataset(CanonicalModel):
     """Red canónica de un snapshot: lo que el cargador escribe en PostGIS."""
 
@@ -232,6 +320,7 @@ class CanonicalDataset(CanonicalModel):
     patterns: tuple[Pattern, ...]
     stops: tuple[Stop, ...]
     pattern_stops: tuple[PatternStop, ...] = ()
+    service_windows: tuple[ServiceWindow, ...] = ()
     issues: tuple[DataIssue, ...]
 
     @property
