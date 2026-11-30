@@ -17,7 +17,12 @@ from sqlalchemy import Engine, text
 from rutagt.core.settings import PROJECT_ROOT
 from rutagt.db import cli
 from rutagt.db.loader import LoadSummary, load_dataset
-from rutagt.pipeline.canonical.models import CanonicalDataset, FareRule, Quality
+from rutagt.pipeline.canonical.models import (
+    CanonicalDataset,
+    FareRule,
+    Quality,
+    Transfer,
+)
 from rutagt.pipeline.canonical.runner import (
     build_snapshot,
     canonical_sources,
@@ -25,6 +30,7 @@ from rutagt.pipeline.canonical.runner import (
     load_fare_sources,
     load_headway_sources,
     load_ruteros,
+    load_transfer_sources,
     load_window_sources,
 )
 from rutagt.pipeline.normalizers.runner import (
@@ -58,6 +64,7 @@ def normalized(tmp_path_factory: pytest.TempPathFactory) -> Path:
         load_window_sources(PROJECT_ROOT / "data" / "reference" / "service_windows"),
         load_headway_sources(PROJECT_ROOT / "data" / "reference" / "frequencies"),
         load_fare_sources(PROJECT_ROOT / "data" / "reference" / "fares"),
+        load_transfer_sources(PROJECT_ROOT / "data" / "reference" / "transfers"),
     )
     return root / "normalized"
 
@@ -506,6 +513,54 @@ def test_loads_fares_and_drops_the_ones_a_route_no_longer_uses(
     assert back.tables["transit.fare_rule"].retired == 1
     assert back.tables["transit.fare_product"].retired == 1
     assert not load(database, dataset, "run-4").changed
+
+
+def test_loads_transfers_as_ranges_and_trims_the_dropped_ones(
+    database: Engine, dataset: CanonicalDataset
+) -> None:
+    a, b, c = [s.stop_id for s in dataset.stops if s.location_type == 0][:3]
+    walks = tuple(
+        Transfer(
+            from_stop_id=origin,
+            to_stop_id=target,
+            min_transfer_seconds=60,
+            max_transfer_seconds=300,
+            walking_distance_m=120.0,
+            distance_method="straight_line",
+            quality=quality,
+            source_id=dataset.data_sources[0].source_id,
+        )
+        for origin, target, quality in (
+            (a, b, Quality.OFFICIAL),
+            (a, c, Quality.ESTIMATED),
+        )
+    )
+    with_walks = dataset.model_copy(update={"transfers": walks})
+    load(database, with_walks, "run-1")
+    assert query(
+        database,
+        "SELECT to_stop_id, min_transfer_seconds, max_transfer_seconds, "
+        "distance_method, quality::text FROM transit.transfer ORDER BY 1",
+    ) == sorted(
+        [
+            (b, 60, 300, "straight_line", "official"),
+            (c, 60, 300, "straight_line", "estimated"),
+        ]
+    )
+
+    slower = walks[0].model_copy(update={"max_transfer_seconds": 900})
+    summary = load(
+        database, with_walks.model_copy(update={"transfers": (slower,)}), "run-2"
+    )
+
+    assert summary.tables["transit.transfer"].updated == 1
+    assert summary.tables["transit.transfer"].retired == 1
+    assert query(database, "SELECT max_transfer_seconds FROM transit.transfer") == [
+        (900,)
+    ]
+    assert not load(
+        database, with_walks.model_copy(update={"transfers": (slower,)}), "run-3"
+    ).changed
 
 
 def test_curation_status_is_preserved(

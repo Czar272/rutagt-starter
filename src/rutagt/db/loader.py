@@ -303,6 +303,32 @@ FARE_PRODUCT = _Table(
     },
 )
 
+TRANSFER = _Table(
+    "transit.transfer",
+    ("from_stop_id", "to_stop_id"),
+    {
+        **_plain(
+            "from_stop_id",
+            "to_stop_id",
+            "min_transfer_seconds",
+            "max_transfer_seconds",
+            "walking_distance_m",
+            "distance_method",
+        ),
+        "quality": "CAST(:quality AS transit.observation_quality)",
+        **_plain("notes", "source_id"),
+    },
+    on_change={
+        "quality_assessed_at": (
+            "CASE WHEN (t.min_transfer_seconds, t.max_transfer_seconds, "
+            "t.walking_distance_m, t.quality) IS DISTINCT FROM "
+            "(EXCLUDED.min_transfer_seconds, EXCLUDED.max_transfer_seconds, "
+            "EXCLUDED.walking_distance_m, EXCLUDED.quality) "
+            "THEN now() ELSE t.quality_assessed_at END"
+        )
+    },
+)
+
 RETIRABLE = {
     "transit.route": "route_id",
     "transit.route_pattern": "pattern_id",
@@ -461,6 +487,26 @@ def _trim_fares(
         {"products": [p.fare_product_id for p in dataset.fare_products]},
     )
     summary.table("transit.fare_product").retired += unused.rowcount
+
+
+def _trim_transfers(
+    conn: Connection, dataset: CanonicalDataset, summary: LoadSummary
+) -> None:
+    """Quita los transbordos desde paradas del dataset que ya no están en él."""
+    kept: dict[str, list[str]] = {
+        stop.stop_id: [] for stop in dataset.stops if stop.location_type == 0
+    }
+    for transfer in dataset.transfers:
+        kept.setdefault(transfer.from_stop_id, []).append(transfer.to_stop_id)
+    sql = text(
+        "DELETE FROM transit.transfer WHERE from_stop_id = :stop_id "
+        "AND NOT (to_stop_id = ANY(:targets))"
+    )
+    counts = summary.table("transit.transfer")
+    for stop_id, targets in kept.items():
+        counts.retired += conn.execute(
+            sql, {"stop_id": stop_id, "targets": targets}
+        ).rowcount
 
 
 def _source_records(
@@ -712,6 +758,13 @@ def load_dataset(
     )
     _fare_rules(conn, dataset, summary)
     _trim_fares(conn, dataset, summary)
+    _upsert(
+        conn,
+        TRANSFER,
+        ({**t.model_dump(), "quality": str(t.quality)} for t in dataset.transfers),
+        summary,
+    )
+    _trim_transfers(conn, dataset, summary)
 
     for entity_type, entities in (
         ("shape", [(s.shape_id, s.records) for s in dataset.shapes]),
