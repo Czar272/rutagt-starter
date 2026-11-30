@@ -10,7 +10,8 @@ Secuencias oficiales de paradas por variante, transcritas de los ruteros que pub
 
 - `source_id`: identificador de la fuente en `provenance.data_source`.
 - `agency_id` y `pattern_code`: variante a la que pertenece (`<agency_id>:pattern:<pattern_code>`).
-- `terminal_stop_code`: parada terminal, donde cambia el sentido.
+- `terminal_stop_code`: parada terminal, donde cambia el sentido (ADR-0037).
+- `service_hours`: horario de servicio por tipo de día (`{"monday_saturday": {"start": "05:30", "end": "19:00"}}`); requiere `source.valid_from` y da ventanas `official` ([ADR-0038](../../../docs/architecture/adr/0038-ventanas-de-servicio-por-ruta.md)).
 - `source`: documento, URL, SHA-256 del PDF y validación de la transcripción. `document_sha256` y `validation.validated_at` son obligatorios.
 - `stops`: secuencia, código, dirección y zona de cada parada, tal como en el PDF. `layer_external_id` es el registro de la capa de paradas que eligió la revisión manual.
 - `review` y `excluded_layer_records`: revisión manual de la correspondencia con la capa y registros que dejó fuera, con su motivo.
